@@ -667,7 +667,9 @@ def rebuild_report(root=ROOT):
 
 def sync(client, root=ROOT, now=None, *, semester=None, refresh_details=False, downloads_worker=None, write_html=True):
     now = now or datetime.now(TZ)
-    since = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    # Keep the current month and the previous one, so the list does not empty out on the 1st.
+    month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    since = (month - timedelta(days=1)).replace(day=1)
     with lock(root):
         state_file = root / "data/state.json"
         state = json.loads(state_file.read_text()) if state_file.exists() else {"tasks": {}}

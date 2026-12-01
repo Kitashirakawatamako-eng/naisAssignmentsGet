@@ -140,8 +140,14 @@ struct AssignmentWindow: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if rows.isEmpty && store.pinnedTasks.isEmpty {
-                Placeholder(icon: "tray", title: store.snapshot.tasks.isEmpty ? "No Assignments Yet" : "No Matching Assignments",
-                            subtitle: store.snapshot.tasks.isEmpty ? "Click Sync Now to fetch your school assignments." : "Try another date or change the filters.")
+                VStack(spacing: 10) {
+                    Placeholder(icon: "tray", title: store.snapshot.tasks.isEmpty ? "No Assignments Yet" : "No Matching Assignments",
+                                subtitle: store.snapshot.tasks.isEmpty ? "Click Sync Now to fetch your school assignments." : "Try another date or change the filters.")
+                    if !store.snapshot.tasks.isEmpty {
+                        Button("Clear Filters") { store.filters = AssignmentFilters() }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let pinned = store.pinnedTasks
                 let shown = Set(pinned.map(\.id))
