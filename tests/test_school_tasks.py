@@ -475,15 +475,24 @@ class SyncTests(unittest.TestCase):
     def test_exclude_old_tasks_and_extract_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, client = Path(tmp), FakeClient()
-            client.rows.append(dict(client.rows[0], id="old", beginTime="2026-10-29T12:00:00"))
+            client.rows.append(dict(client.rows[0], id="old", beginTime="2026-09-29T12:00:00"))
             client.detail["content"] = '<a href="https://example.com/work.pdf?a=1&amp;b=2">worksheet</a> https://example.com/files.zip'
             result = app.sync(client, root, NOW)
             self.assertEqual(client.detail_requests, ["task/1"])
             self.assertEqual(result["links"], 2)
             self.assertIn('href="https://example.com/work.pdf?a=1&amp;b=2"', (root / "reports/latest.html").read_text())
             client.rows[0]["syncTime"] = "2026-11-11T12:01:00"
-            client.detail["publishTime"] = "2026-10-31T23:50:00"
+            client.detail["publishTime"] = "2026-09-30T23:50:00"
             self.assertEqual(app.sync(client, root, NOW)["tasks"], 0)
+
+    def test_previous_month_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, client = Path(tmp), FakeClient()
+            client.rows.append(dict(client.rows[0], id="last-month", beginTime="2026-10-05T12:00:00"))
+            client.detail["publishTime"] = "2026-10-05T12:00:00"
+            result = app.sync(client, root, NOW)
+            self.assertEqual(sorted(client.detail_requests), ["last-month", "task/1"])
+            self.assertEqual(result["tasks"], 2)
 
     def test_watch_window(self):
         self.assertEqual(app.check_slot(NOW.replace(hour=8, minute=23, second=20)), NOW.replace(hour=8, minute=23))
