@@ -15,12 +15,21 @@ struct MarkdownView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        view.loadHTMLString(MarkdownHTML.render(markdown), baseURL: nil)
+        let folder = Bundle.main.resourceURL?.appendingPathComponent("KaTeX", isDirectory: true)
+        if context.coordinator.css == nil, let folder {
+            context.coordinator.css = try? String(contentsOf: folder.appendingPathComponent("katex.min.css"), encoding: .utf8)
+            context.coordinator.js = try? String(contentsOf: folder.appendingPathComponent("katex.min.js"), encoding: .utf8)
+        }
+        let html = MarkdownHTML.render(markdown, katexCSS: context.coordinator.css, katexJS: context.coordinator.js)
+        view.loadHTMLString(html, baseURL: folder)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
+        var css: String?
+        var js: String?
+
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if navigationAction.navigationType == .linkActivated,

@@ -119,6 +119,11 @@ def build_app(stage, runtime, architecture):
     for name in BACKEND_FILES:
         shutil.copyfile(SOURCE / "backend" / name, backend / name)
     shutil.copyfile(SOURCE / "scripts/THIRD_PARTY.md", resources / "Third-Party Components.md")
+    katex = resources / "KaTeX"
+    katex.mkdir()
+    for name in ("katex.min.js", "katex.min.css", "LICENSE"):
+        shutil.copyfile(SOURCE / "Desktop/KaTeX" / name, katex / name)
+    shutil.copytree(SOURCE / "Desktop/KaTeX/fonts", katex / "fonts")
     for direction in MODELS:
         install_model(resources / "Models" / direction, stage / f"{direction}.zip")
     (resources / "Python").mkdir()
