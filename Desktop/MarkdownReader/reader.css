@@ -1,0 +1,25 @@
+:root { color-scheme: light dark; --ink: #252b29; --muted: #54635c; --line: #cdd7d1; --wash: #f1f5f2; --link: #166451; }
+@media (prefers-color-scheme: dark) {
+    :root { --ink: #e3eae5; --muted: #b0bfb6; --line: #47534e; --wash: #272f2b; --link: #8edbc0; }
+}
+body { margin: 0; color: var(--ink); font: 17px/1.75 -apple-system, "PingFang SC", sans-serif; }
+main, #source { max-width: 74ch; margin: auto; padding: clamp(16px, 4vw, 48px); overflow-wrap: anywhere; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 1.5em 0 .5em; }
+main > :first-child { margin-top: 0; }
+h1 { font-size: 1.8em; } h2 { font-size: 1.45em; } h3 { font-size: 1.2em; }
+p, ul, ol, blockquote, pre, .table-wrap { margin: .75em 0; }
+ul, ol { padding-inline-start: 1.7em; } li > ul, li > ol { margin: 0; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 1.6em 0; }
+blockquote { border-inline-start: 3px solid var(--line); padding-inline-start: 1em; color: var(--muted); }
+a { color: var(--link); } img { max-width: 100%; height: auto; }
+code, #source { font-family: ui-monospace, Menlo, monospace; }
+code { background: var(--wash); padding: .12em .3em; border-radius: .25em; font-size: .9em; }
+pre:not(#source) { background: var(--wash); padding: .8em 1em; border-radius: .4em; overflow-x: auto; }
+pre code { padding: 0; } #source { white-space: pre-wrap; font-size: .94em; }
+.table-wrap, .display-math { overflow-x: auto; }
+table { border-collapse: collapse; min-width: 50%; }
+th, td { padding: .45em .8em; border: 1px solid var(--line); text-align: start; }
+th { background: var(--wash); }
+.display-math { display: block; padding: .2em 0; }
+.katex-display { margin: .45em 0; width: max-content; min-width: 100%; }
+.math-error { white-space: pre-wrap; }

@@ -15,6 +15,8 @@ enum DocumentText {
         let ext = url.pathExtension.lowercased()
         let text: String
         switch ext {
+        case _ where MarkdownFile.accepts(url):
+            text = try MarkdownFile.read(url)
         case "pdf":
             text = try pdf(url)
         case "docx", "doc", "rtf", "odt", "rtfd", "webarchive":
@@ -31,9 +33,15 @@ enum DocumentText {
             }
             text = raw
         }
+        guard !text.unicodeScalars.contains(where: { $0.value < 32 && !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
+            throw AssistantError.message("This attachment contains binary data. Export it as text or PDF first.")
+        }
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else {
             throw AssistantError.message("No text could be read from \(url.lastPathComponent). It may be a scan; attach page images instead.")
+        }
+        if MarkdownFile.accepts(url), cleaned.count > maxCharacters {
+            throw AssistantError.message("This Markdown attachment exceeds 90,000 characters. Split it into smaller files before generating.")
         }
         return String(cleaned.prefix(maxCharacters))
     }

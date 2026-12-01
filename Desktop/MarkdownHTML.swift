@@ -4,8 +4,9 @@ import Foundation
 /// emphasis, code fences, rules and links. Everything is escaped first, so page text cannot
 /// inject markup.
 enum MarkdownHTML {
-    static func render(_ markdown: String) -> String {
-        let lines = markdown.components(separatedBy: .newlines)
+    static func render(_ markdown: String, katexCSS: String? = nil, katexJS: String? = nil) -> String {
+        let (source, formulas) = extractMath(markdown)
+        let lines = source.components(separatedBy: .newlines)
         var html: [String] = []
         var index = 0
         while index < lines.count {
@@ -96,10 +97,50 @@ enum MarkdownHTML {
                 index += 1
             }
         }
-        return document(html.joined(separator: "\n"))
+        var body = html.joined(separator: "\n")
+        for (index, formula) in formulas.enumerated() {
+            let attribute = escape(formula.text).replacingOccurrences(of: "\"", with: "&quot;")
+            body = body.replacingOccurrences(of: "%%MATH\(index)%%",
+                with: "<span class=\"math\" data-tex=\"\(attribute)\" data-display=\"\(formula.display ? 1 : 0)\">\(escape(formula.text))</span>")
+        }
+        return document(body, katexCSS: katexCSS, katexJS: katexJS)
     }
 
-    private static func document(_ body: String) -> String {
+    private struct Formula {
+        let text: String
+        let display: Bool
+    }
+
+    /// Pull LaTeX out before Markdown sees it, so \frac and _ are not mangled.
+    private static func extractMath(_ markdown: String) -> (String, [Formula]) {
+        var formulas: [Formula] = []
+        var result = markdown
+        let patterns: [(String, Bool)] = [
+            (#"\$\$([\s\S]+?)\$\$"#, true),
+            (#"\\\[([\s\S]+?)\\\]"#, true),
+            (#"\\\(([\s\S]+?)\\\)"#, false),
+            (#"(?<![\\$])\$([^$\n]+?)\$"#, false),
+        ]
+        for (pattern, display) in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            var pieces: [String] = []
+            var cursor = result.startIndex
+            for match in regex.matches(in: result, range: range) {
+                guard let whole = Range(match.range, in: result),
+                      let inner = Range(match.range(at: 1), in: result) else { continue }
+                pieces.append(String(result[cursor..<whole.lowerBound]))
+                pieces.append("%%MATH\(formulas.count)%%")
+                formulas.append(Formula(text: String(result[inner]), display: display))
+                cursor = whole.upperBound
+            }
+            pieces.append(String(result[cursor...]))
+            result = pieces.joined()
+        }
+        return (result, formulas)
+    }
+
+    private static func document(_ body: String, katexCSS: String?, katexJS: String?) -> String {
         """
         <!doctype html><html><head><meta charset="utf-8"><style>
         :root { color-scheme: light dark; }
@@ -129,7 +170,20 @@ enum MarkdownHTML {
             blockquote { border-color: rgba(255,255,255,0.22); color: #c7c7cc; }
             a { color: #7fd3bd; }
         }
-        </style></head><body>\(body)</body></html>
+        </style>\(katexCSS.map { "<style>\($0)</style>" } ?? "")
+        </head><body>\(body)
+        \(katexJS.map { "<script>\($0)</script>" } ?? "")
+        <script>
+        document.addEventListener('DOMContentLoaded', function () {
+          if (typeof katex === 'undefined') { return; }
+          document.querySelectorAll('.math').forEach(function (el) {
+            var tex = el.getAttribute('data-tex');
+            if (!tex) { return; }
+            try { katex.render(tex, el, { throwOnError: false, displayMode: el.getAttribute('data-display') === '1' }); } catch (e) {}
+          });
+        });
+        </script>
+        </body></html>
         """
     }
 

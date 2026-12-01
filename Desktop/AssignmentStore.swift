@@ -461,6 +461,7 @@ final class AssignmentStore: ObservableObject {
     }
 
     func open(_ url: URL) {
+        if MarkdownFile.accepts(url) { MarkdownReader.shared.open(url); return }
         if !NSWorkspace.shared.open(url) { showError("Could not open the file or link.", detail: nil) }
     }
 
