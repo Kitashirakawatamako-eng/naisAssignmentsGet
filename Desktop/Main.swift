@@ -63,7 +63,6 @@ struct HomeworkApp: App {
                 }.padding(24).frame(minWidth: 320)
             }
             .sheet(isPresented: $store.settingsOpen) { AssignmentSettings(store: store, assistant: assistant) }
-            .sheet(isPresented: $assistant.showPanel) { HomeworkAIPanel(assistant: assistant, store: store) }
             .preferredColorScheme(theme == "classic" ? nil : .light)
             .tint(jade)
             .environment(\.locale, Locale(identifier: interfaceLanguage))
@@ -94,6 +93,9 @@ struct HomeworkApp: App {
                 Button("Settings…") { store.settingsOpen = true }
                     .keyboardShortcut(",", modifiers: .command)
             }
+            CommandGroup(after: .newItem) {
+                Button("Open Markdown…") { MarkdownReader.shared.chooseFiles() }.keyboardShortcut("o")
+            }
             CommandMenu("Overview") {
                 Button("Assignments") { store.page = .assignments }.keyboardShortcut("1")
                 Button("Timetable") { store.page = .timetable }.keyboardShortcut("2")
@@ -101,6 +103,13 @@ struct HomeworkApp: App {
                 Toggle("Floating Timetable", isOn: $store.floatingTimetable)
             }
         }
+        Window("AI Assistant", id: "homework-assistant") {
+            HomeworkAIPanel(assistant: assistant, store: store)
+                .modifier(AppearanceSurface())
+                .environment(\.locale, Locale(identifier: interfaceLanguage))
+        }
+        .defaultSize(width: 690, height: 580)
+        .windowResizability(.contentMinSize)
         MenuBarExtra(isInserted: $showTimetableInMenuBar) {
             TimetableMenu(store: store).modifier(AppearanceSurface())
                 .environment(\.locale, Locale(identifier: interfaceLanguage))
@@ -121,7 +130,7 @@ struct HomeworkApp: App {
             open(id: "assignments")
             NSApp.activate(ignoringOtherApps: true)
         }
-        assistant.reveal = { open(id: "assignments"); NSApp.activate(ignoringOtherApps: true) }
+        assistant.reveal = { open(id: "homework-assistant"); NSApp.activate(ignoringOtherApps: true) }
         store.start()
     }
 }

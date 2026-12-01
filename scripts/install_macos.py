@@ -119,6 +119,7 @@ def build_app(stage, runtime, architecture):
     for name in BACKEND_FILES:
         shutil.copyfile(SOURCE / "backend" / name, backend / name)
     shutil.copyfile(SOURCE / "scripts/THIRD_PARTY.md", resources / "Third-Party Components.md")
+    shutil.copytree(SOURCE / "Desktop/MarkdownReader", resources / "MarkdownReader")
     katex = resources / "KaTeX"
     katex.mkdir()
     for name in ("katex.min.js", "katex.min.css", "LICENSE"):

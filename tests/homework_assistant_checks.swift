@@ -16,6 +16,19 @@ import Foundation
         try "Question 1: 2+2?".write(to: txt, atomically: true, encoding: .utf8)
         let items = try HomeworkAIRequest.content(title:"Test",subject:"Math",instructions:"See file",files:[txt])
         assert(items.count == 2 && (items[1]["text"] as? String)?.contains("2+2") == true)
+        let markdownURL = dir.appendingPathComponent("数学.MD")
+        let formula = #"第 1 题：$y = \frac{x_1}{2}$"#
+        try formula.write(to: markdownURL, atomically: true, encoding: .utf16)
+        assert(MarkdownFile.accepts(markdownURL))
+        let markdownParts = try HomeworkAIRequest.content(title: "Math", subject: "Algebra", instructions: "Read", files: [markdownURL])
+        assert((markdownParts.last?["text"] as? String)?.contains(formula) == true)
+        let message = ["content": formula]
+        let complete = try HomeworkAIRequest.openAIOutput(["choices": [["message": message, "finish_reason": "stop"]]])
+        assert(complete == formula)
+        do {
+            _ = try HomeworkAIRequest.openAIOutput(["choices": [["message": message, "finish_reason": "length"]]])
+            fatalError("Truncated Markdown accepted")
+        } catch is AssistantError {}
         let docx = dir.appendingPathComponent("assignment questions.docx")
         let makeDocx = Process()
         makeDocx.executableURL = URL(fileURLWithPath: "/usr/bin/textutil")
