@@ -527,3 +527,5 @@
 "Export…" = "导出…";
 "This Markdown attachment exceeds 90,000 characters. Split it into smaller files before generating." = "这份 Markdown 附件超过 9 万字符，请拆分为较小的文件后再生成。";
 "This attachment contains binary data. Export it as text or PDF first." = "附件中含有无法作为正文读取的二进制数据，请先导出为文本或 PDF。";
+"Extra requirements" = "额外要求";
+"For example: answers only, max three lines each, explain in Chinese." = "例如：只写答案、每题不超过三行、用中文解释思路。";
