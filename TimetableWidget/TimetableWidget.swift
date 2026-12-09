@@ -214,14 +214,79 @@ private struct AssignmentWidgetView: View {
 
     @ViewBuilder private var timetable: some View {
         if entry.hasSchedule {
-            let layout = compact ? AnyLayout(VStackLayout(spacing: 5)) : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                lesson("In Class", entry.timetable?.current(at: entry.date), next: false)
-                lesson("Next Class", entry.timetable?.next(after: entry.date), next: true)
-            }
+            if compact { dayList } else { dayColumns }
         } else {
             empty("Timetable Unavailable", hint: "Open the app to sync your timetable.")
         }
+    }
+
+    private var dayLessons: [SchoolLesson] {
+        (entry.timetable?.courses ?? [])
+            .filter { Beijing.calendar.isDate($0.startAt, inSameDayAs: entry.date) }
+            .sorted { $0.startAt < $1.startAt }
+    }
+
+    private var currentID: String? { entry.timetable?.current(at: entry.date)?.id }
+
+    /// Small size: the whole day, compressed. WidgetKit has no scrolling, so the rows shrink
+    /// instead of scrolling.
+    @ViewBuilder private var dayList: some View {
+        let lessons = dayLessons
+        if lessons.isEmpty {
+            empty("No Classes Today", hint: "Open the app to sync your timetable.")
+        } else {
+            let dense = lessons.count > 9
+            let shown = lessons.prefix(dense ? 12 : 9)
+            VStack(alignment: .leading, spacing: dense ? 0 : 1) {
+                ForEach(Array(shown)) { lesson in
+                    row(lesson, size: dense ? 8.2 : 9.5, showsRoom: false, compactRow: true)
+                }
+                if lessons.count > shown.count {
+                    Text("+\(lessons.count - shown.count)").font(.system(size: 8)).foregroundStyle(muted)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var dayColumns: some View {
+        let lessons = dayLessons
+        if lessons.isEmpty {
+            empty("No Classes Today", hint: "Open the app to sync your timetable.")
+        } else {
+            let half = (lessons.count + 1) / 2
+            HStack(alignment: .top, spacing: 12) {
+                column(Array(lessons.prefix(half)))
+                column(Array(lessons.dropFirst(half)))
+            }
+        }
+    }
+
+    private func column(_ lessons: [SchoolLesson]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(lessons) { lesson in row(lesson, size: 10, showsRoom: true, compactRow: false) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func row(_ lesson: SchoolLesson, size: CGFloat, showsRoom: Bool, compactRow: Bool) -> some View {
+        let isNow = currentID == lesson.id
+        let isPast = lesson.endAt <= entry.date
+        HStack(spacing: 4) {
+            Text(Beijing.clock(lesson.startAt))
+                .font(.system(size: size - 0.5, weight: .medium)).monospacedDigit()
+                .foregroundStyle(isNow ? accent : muted)
+            Text(lesson.menuTitle)
+                .font(.system(size: size, weight: isNow ? .semibold : .regular))
+                .lineLimit(1)
+            if showsRoom, let room = lesson.room, !room.isEmpty {
+                Text(room).font(.system(size: size - 1)).foregroundStyle(muted).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(isPast && !isNow ? muted : ink)
+        .padding(.vertical, compactRow ? 0 : 1)
+        .padding(.horizontal, isNow ? 3 : 0)
+        .background(isNow ? accent.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 3))
     }
 
     @ViewBuilder private var nextClass: some View {
@@ -327,7 +392,7 @@ struct DesktopTimetableWidget: Widget {
             AssignmentWidgetView(entry: $0, page: .timetable)
         }
         .configurationDisplayName("Timetable")
-        .description("See your current and next class.")
+        .description("See the whole day of classes at a glance.")
         .supportedFamilies([.systemSmall, .systemMedium])
         .contentMarginsDisabled()
     }
