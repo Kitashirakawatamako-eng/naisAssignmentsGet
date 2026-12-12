@@ -13,6 +13,18 @@ private struct BackendEvent: Decodable {
 
 @MainActor
 final class AssignmentStore: ObservableObject {
+    @Published private var prefersUrgency = UserDefaults.standard.object(forKey: "assignmentUrgencySort") as? Bool ?? true
+    var sidebarSort: SidebarSort {
+        get { filters.deadlineView ? .deadline : (prefersUrgency ? .urgency : .assigned) }
+        set {
+            if newValue != .deadline {
+                prefersUrgency = newValue == .urgency
+                defaults.set(prefersUrgency, forKey: "assignmentUrgencySort")
+            }
+            filters.deadlineView = newValue == .deadline
+        }
+    }
+
     @Published var filters: AssignmentFilters {
         didSet {
             if let saved = try? JSONEncoder().encode(filters) { defaults.set(saved, forKey: "filters") }
@@ -130,7 +142,7 @@ final class AssignmentStore: ObservableObject {
     var pendingCount: Int { rows.filter(\.pending).count }
     var selectedTask: Assignment? { snapshot.tasks.first { $0.id == selectedID } }
     var globalPinnedTasks: [Assignment] {
-        Self.pinnedOrder(snapshot.tasks.filter { globalPins.contains($0.id) })
+        Self.pinnedOrder(snapshot.tasks.filter { globalPins.contains($0.id) && filters.completion.includes($0) })
     }
     var pinnedTasks: [Assignment] {
         globalPinnedTasks + rows.filter { filterPins.contains($0.id) && !globalPins.contains($0.id) }
@@ -476,7 +488,7 @@ final class AssignmentStore: ObservableObject {
            visible.contains(where: { $0.id == selectedID }) ||
             globalPinnedTasks.contains(where: { $0.id == selectedID }) ||
             (linkedAssignmentID == selectedID && selectedTask != nil) { return }
-        selectedID = pinnedTasks.first?.id ?? visible.first?.id
+        selectedID = sidebarSort.sections(rows: visible, pins: pinnedTasks, now: now).first?.tasks.first?.id
     }
 
     func openWidgetAssignment(_ id: String?) {
@@ -493,9 +505,12 @@ final class AssignmentStore: ObservableObject {
         selectedID = id
     }
 
-    func localCompletion(_ id: String) -> Bool? { completionOverrides[id] }
+    private func canEdit(_ id: String) -> Bool {
+        snapshot.tasks.first { $0.id == id }?.isGraded == false
+    }
 
     func setCompletion(_ finished: Bool?, for id: String) {
+        guard canEdit(id) else { return }
         completionOverrides[id] = finished
         defaults.set(completionOverrides, forKey: "homeworkFinishedOverrides")
         snapshot.tasks = resolvedTasks()
@@ -505,11 +520,7 @@ final class AssignmentStore: ObservableObject {
     }
 
     private func resolvedTasks() -> [Assignment] {
-        schoolTasks.map { school in
-            var task = school
-            if let finished = completionOverrides[task.id] { task.pending = !finished }
-            return task
-        }
+        schoolTasks.map { $0.resolvingCompletion(completionOverrides[$0.id]) }
     }
 
     func publishWidgets() {
@@ -600,6 +611,7 @@ final class AssignmentStore: ObservableObject {
     func isInProgress(_ id: String) -> Bool { inProgressID == id }
 
     func setInProgress(_ id: String?) {
+        if let id, !canEdit(id) { return }
         inProgressID = id
         if id == nil { dropNotice = nil }
         // Marking work turns collection on unless the user has turned it off before.
@@ -622,6 +634,7 @@ final class AssignmentStore: ObservableObject {
 
     @discardableResult
     func addSubmissionFiles(_ urls: [URL], to id: String) -> (added: Int, skipped: Int) {
+        guard canEdit(id) else { return (0, urls.count) }
         let folder = submissionFolder(id)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
@@ -650,6 +663,7 @@ final class AssignmentStore: ObservableObject {
     }
 
     func removeSubmissionFile(_ url: URL, from id: String) {
+        guard canEdit(id) else { return }
         try? FileManager.default.removeItem(at: url)
         submissionRevision += 1
     }
@@ -661,6 +675,7 @@ final class AssignmentStore: ObservableObject {
     }
 
     func chooseSubmissionFiles(for id: String) {
+        guard canEdit(id) else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
@@ -676,6 +691,7 @@ final class AssignmentStore: ObservableObject {
     }
 
     func submitToSchool(_ task: Assignment, remark: String = "") {
+        guard canEdit(task.id) else { return }
         let files = submissionFiles(task.id)
         guard !files.isEmpty else {
             submitNotices[task.id] = SubmitNotice(text: "Add at least one file before submitting.", ok: false)
@@ -876,6 +892,7 @@ final class AssignmentStore: ObservableObject {
             resolved.gradeBook?.records.removeAll { !CourseVisibility.includes($0.course, $0.subject) }
             resolved.tasks = resolvedTasks()
             snapshot = resolved
+            if inProgressTask?.isGraded == true { setInProgress(nil) }
             syncIssue = data.syncError
             needsLogin = data.requiresLogin
             loading = false

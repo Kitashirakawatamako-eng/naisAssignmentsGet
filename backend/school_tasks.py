@@ -540,6 +540,18 @@ def collect_term_rows(client, semester, begin, end):
     raise TemporarySyncError("学校接口返回的作业列表不完整。")
 
 
+def semester_task_index(client, semester, since, now):
+    rows = collect_term_rows(client, semester, str(semester["startDate"])[:10], str(semester["endDate"])[:10])
+    recent, earlier = [], []
+    for row in rows:
+        started = due_date(row.get("beginTime"))
+        if started and started >= since:
+            recent.append(row)
+        else:
+            earlier.append(normalize(row, {}))
+    return recent, {"semester_id": str(semester["id"]), "day": now.date().isoformat(), "tasks": earlier}
+
+
 def normalize(row, detail):
     content, anchors = parse_content(detail.get("content"))
     attachments = [{"id": doc.get("id"), "name": doc.get("name") or doc.get("title") or "附件",
@@ -550,6 +562,7 @@ def normalize(row, detail):
     return {
         "id": str(row["id"]), "title": title,
         "subject": detail.get("subjectName") or row.get("subjectName") or row.get("subjectEName") or "未标明科目",
+        "course_english": row.get("subjectEName") or detail.get("subjectEName") or "",
         "due": detail.get("endDate") or row.get("endTime"),
         "published": detail.get("publishTime"), "started": row.get("beginTime") or detail.get("beginDate"),
         "status": STATUS.get(row.get("finishState", detail.get("finishState")), "状态未知"),
@@ -674,12 +687,20 @@ def sync(client, root=ROOT, now=None, *, semester=None, refresh_details=False, d
         state_file = root / "data/state.json"
         state = json.loads(state_file.read_text()) if state_file.exists() else {"tasks": {}}
         initial = not state_file.exists()
-        semester, rows = collect_list(client, since, semester)
+        semester = semester or get_semester(client)
+        index_file = root / "data/semester-task-index.json"
+        index = load_json(index_file, {})
+        # A full list is cheap relative to hundreds of attachment/detail requests.
+        # Keep older list entries available for search, refresh recent details as usual.
+        refresh_index = (refresh_details or index.get("semester_id") != str(semester["id"])
+                         or index.get("day") != now.date().isoformat())
+        if refresh_index:
+            rows, index = semester_task_index(client, semester, since, now)
+        else:
+            _, rows = collect_list(client, since, semester)
         previous_tasks = load_latest_report(root).get("tasks")
         pending_details = {task["id"] for task in (previous_tasks or []) if task.get("detail_pending")}
         tasks, changes, warnings = [], [], []
-        excluded = state.setdefault("outside_window", {})
-        rows = [row for row in rows if excluded.get(str(row["id"])) != row.get("beginTime")]
 
         def fetch_detail(row):
             ident = str(row["id"])
@@ -708,11 +729,6 @@ def sync(client, root=ROOT, now=None, *, semester=None, refresh_details=False, d
             details = list(pool.map(fetch_detail, rows))
         for row, (archived, detail, checked, detail_error) in zip(rows, details):
             ident = str(row["id"])
-            published = due_date(detail.get("publishTime"))
-            if published and published < since:
-                excluded[ident] = row.get("beginTime")
-                continue
-            excluded.pop(ident, None)
             task = normalize(row, detail)
             key = fingerprint(ident)[:24]
             folder = root / "data/tasks" / key
@@ -767,6 +783,9 @@ def sync(client, root=ROOT, now=None, *, semester=None, refresh_details=False, d
             state["tasks"][ident] = {"fingerprint": digest, "first_seen": old["first_seen"] if old else now.isoformat(),
                                       "last_seen": now.isoformat(), "task": task}
             tasks.append(result)
+        if refresh_index:
+            save_json(index_file, index)
+        state.pop("outside_window", None)
         report_path = publish_report(root, tasks, changes, state, now, initial, warnings, write_html=write_html)
         state.update(last_success=now.isoformat(), semester_id=semester["id"],
                      semester_start=str(semester["startDate"])[:10], semester_end=str(semester["endDate"])[:10])

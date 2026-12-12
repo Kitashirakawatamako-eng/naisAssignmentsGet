@@ -56,8 +56,14 @@ struct GradeCreditEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Course Credits").font(.title2.weight(.semibold))
-            Text("Use the school’s credits. You can exclude courses such as pass/fail classes.")
+            Text("Blank credits count as 1. School scales already include their GPA bonuses.")
                 .foregroundStyle(.secondary)
+            HStack {
+                Text("Subjects").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Credits").frame(width: 95)
+                Text("GPA Bonus").frame(width: 95)
+                Text("Exclude from GPA").frame(width: 102)
+            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10)
             List {
                 ForEach($courses) { $course in
                     HStack(spacing: 10) {
@@ -67,7 +73,7 @@ struct GradeCreditEditor: View {
                         Toggle("Exclude from GPA", isOn: Binding(
                             get: { course.rule.excludedFromGPA == true },
                             set: { course.rule.excludedFromGPA = $0 }
-                        ))
+                        )).labelsHidden().frame(width: 102)
                     }.textFieldStyle(.roundedBorder)
                 }
             }
@@ -125,14 +131,8 @@ struct CourseTaskImpactEditor: View {
     let school: SchoolDynamicCourse?
     let grades: CourseGrades?
     @Binding var items: [PlannedGrade]
-    @State private var assumedCounts: [String: String] = [:]
-
-    init(courseID: String, school: SchoolDynamicCourse?, grades: CourseGrades?, items: Binding<[PlannedGrade]>) {
-        self.courseID = courseID
-        self.school = school
-        self.grades = grades
-        _items = items
-    }
+    @Binding var counts: [String: String]
+    let entry: GoalCourse?
 
     private var categories: [String] { grades?.scenarioCategories ?? [] }
     private var missingCounts: [String] {
@@ -146,7 +146,7 @@ struct CourseTaskImpactEditor: View {
                 ForEach($items) { $item in
                     HStack(alignment: .bottom) {
                         Picker("School category", selection: $item.category) {
-                            ForEach(categories, id: \.self) { Text(verbatim: $0).tag($0) }
+                            ForEach(categories, id: \.self) { Text(LocalizedStringKey($0.isEmpty ? "Total points" : $0)).tag($0) }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         field("Expected Score", text: $item.expected)
@@ -188,33 +188,34 @@ struct CourseTaskImpactEditor: View {
                     Text(verbatim: category)
                     Spacer()
                     TextField("Existing item count", text: Binding(
-                        get: { assumedCounts[category, default: ""] },
-                        set: { assumedCounts[category] = $0 }
+                        get: { counts[category, default: ""] },
+                        set: { counts[category] = $0 }
                     )).frame(maxWidth: 135)
                 }
             }
         }
-        let counts = assumedCounts.compactMapValues { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        if let result = grades.impact(of: items, assumedCounts: counts) {
+        let parsedCounts = counts.compactMapValues { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        if let result = grades.impact(of: items, assumedCounts: parsedCounts) {
             Divider()
             ForEach(result.categories) { row in
                 LabeledContent {
                     Text(change(from: row.before, to: row.after)).monospacedDigit()
                 } label: {
-                    Text("\(row.id) · weight \(percent(row.weight))")
+                    if row.id.isEmpty { Text("Total points") }
+                    else { Text("\(row.id) · weight \(percent(row.weight))") }
                 }
             }
             Divider()
-            let total = roundedCoursePercent(result.coursePercent)
+            let total = result.coursePercent
             LabeledContent("Course grade", value: change(from: school?.percent ?? grades.percent(), to: total))
                 .fontWeight(.semibold)
-            if let points = school?.scale?.points(at: total) {
-                LabeledContent("Course GPA points", value: "\(school?.points.map(gpa) ?? "—") → \(gpa(points))")
+            if let points = entry?.replacingPercent(total)?.points {
+                LabeledContent("Course GPA points", value: "\(entry?.points.map(gpa) ?? "—") → \(gpa(points))")
                     .fontWeight(.semibold)
             } else {
                 Text("The school GPA scale is unavailable for this course.").font(.caption).foregroundStyle(.secondary)
             }
-            Text("Each task contributes its own percentage. Categories use SchoolPal weights. Existing item counts may be estimated.")
+            Text(grades.averagesItems ? "Each task contributes its own percentage. Categories use SchoolPal weights. Existing item counts may be estimated." : "Uses total points and configured course rules.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
             Text("Enter a score from zero to the maximum for each task and fill in any required item counts.")
@@ -233,156 +234,174 @@ struct CourseTaskImpactEditor: View {
         "\(before.map(percent) ?? "—") → \(percent(after))"
     }
 
-    private func roundedCoursePercent(_ value: Double) -> Double { (value * 100).rounded() / 100 }
-    private func percent(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(0...2))) + "%" }
+    private func percent(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(0...4))) + "%" }
     private func gpa(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(2))) }
 }
 
 struct GradeScenarioEditor: View {
-    struct Course: Identifiable {
-        let id, name: String
-        let grades: CourseGrades
-        let school: SchoolDynamicCourse?
+    @Environment(\.dismiss) private var dismiss
+    let courses: [TaskProjection.Course]
+    @State var initial: [PlannedGrade]
+    @State var counts: [String: [String: String]]
+    let term: String
+    let goal: GoalSettings
+    let save: ([PlannedGrade], [String: [String: String]], [String: String]?) -> Void
 
-        var categories: [String] {
-            guard grades.canProject else { return [] }
-            if !grades.rule.weighted { return [CourseGrades.totalGroup] }
-            return (grades.weights ?? [:]).filter { $0.value > 0 && !grades.needsItemCount(in: $0.key) }.keys.sorted()
-        }
+    private func key(_ course: String) -> String { term + "\u{1f}" + course }
+    private var editable: [TaskProjection.Course] {
+        courses.filter { !goal.lockedCourses.contains($0.id) && !$0.categories.isEmpty }
     }
 
-    @Environment(\.dismiss) private var dismiss
-    let courses: [Course]
-    let scale: GPAScale?
-    @State var initial: [PlannedGrade]
-    let target: Double?
-    let save: ([PlannedGrade]) -> Void
+    private var simulation: TaskProjection? {
+        guard let prior = goal.prior, !initial.contains(where: { goal.lockedCourses.contains($0.course) }) else { return nil }
+        let configured = courses.map { course in
+            TaskProjection.Course(goal: course.goal, grades: course.grades.withCounts(counts[key(course.id)] ?? [:]))
+        }
+        return TaskProjection(courses: configured, items: initial, prior: prior)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let scenario = simulation
+        VStack(alignment: .leading, spacing: 12) {
             Text("Multi-Course Scenario").font(.title2.weight(.semibold))
-            Text("Enter the remaining graded items you want to simulate.")
-                .foregroundStyle(.secondary)
-            List {
-                ForEach($initial) { $item in
-                    HStack(spacing: 8) {
-                        Picker("Subjects", selection: $item.course) {
-                            ForEach(eligible.filter { !$0.categories.isEmpty }) { Text($0.name).tag($0.id) }
-                        }.labelsHidden()
-                            .onChange(of: item.course) { _, new in item.category = categoryList(new).first ?? "" }
-                        if categoryList(item.course) != [CourseGrades.totalGroup] {
-                            Picker("Category", selection: $item.category) {
-                                ForEach(categoryList(item.course), id: \.self) { Text(LocalizedStringKey($0)).tag($0) }
-                            }.labelsHidden()
-                        }
-                        TextField("Max Points Each", text: $item.maximum).frame(width: 94)
-                        TextField("Expected Points", text: $item.expected).frame(width: 90)
-                        Button(role: .destructive) {
-                            let id = item.id
-                            initial.removeAll { $0.id == id }
-                        } label: { Image(systemName: "minus.circle") }
-                            .accessibilityLabel("Remove Item")
-                    }.textFieldStyle(.roundedBorder)
-                }
-            }
-            .border(.quaternary)
-            Button("Add Remaining Item") {
-                if let course = eligible.first(where: { !$0.categories.isEmpty }) {
-                    initial.append(PlannedGrade(course: course.id, category: course.categories.first ?? ""))
-                }
-            }.disabled(!eligible.contains { !$0.categories.isEmpty } || initial.count >= 200)
-            results
+            Text("Start from current grades. Applying replaces the forecast column with these task results.")
+                .font(.callout).foregroundStyle(.secondary)
             HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save Scenario") { save(initial); dismiss() }.keyboardShortcut(.defaultAction).disabled(!valid)
+                Text("Subjects").frame(width: 204, alignment: .leading)
+                Text("Category").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Expected Score").frame(width: 90)
+                Text("Max Points Each").frame(width: 95)
+                Spacer().frame(width: 24)
+            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach($initial) { $item in
+                        let selected = editable.first { $0.id == item.course }
+                        HStack(spacing: 8) {
+                            Picker("Subjects", selection: $item.course) {
+                                if selected == nil { Text("Choose an unlocked course").tag(item.course) }
+                                ForEach(editable) { Text(verbatim: $0.goal.name).tag($0.id) }
+                            }.labelsHidden().frame(width: 204)
+                            .onChange(of: item.course) { _, new in
+                                item.category = preferredCategory(for: new)
+                            }
+                            Picker("Category", selection: $item.category) {
+                                if selected?.categories.contains(item.category) != true {
+                                    Text("Choose category").tag(item.category)
+                                }
+                                ForEach(selected?.categories ?? [], id: \.self) { name in
+                                    Text(LocalizedStringKey(name.isEmpty ? "Total points" : name)).tag(name)
+                                }
+                            }.labelsHidden().frame(maxWidth: .infinity)
+                            TextField("Expected Score", text: $item.expected).frame(width: 90)
+                            TextField("Max Points Each", text: $item.maximum).frame(width: 95)
+                            Button(role: .destructive) {
+                                let id = item.id
+                                initial.removeAll { $0.id == id }
+                            } label: { Image(systemName: "minus.circle") }
+                                .buttonStyle(.borderless).accessibilityLabel("Remove Item")
+                        }.textFieldStyle(.roundedBorder)
+                    }
+                    ForEach(editable) { course in
+                        let used = Set(initial.filter { $0.course == course.id }.map(\.category))
+                        ForEach(used.sorted().filter { course.grades.needsItemCount(in: $0) }, id: \.self) { name in
+                            HStack {
+                                Text(verbatim: course.goal.name + " · " + name)
+                                Spacer()
+                                Text("Existing item count")
+                                TextField("Existing item count", text: Binding(
+                                    get: { counts[key(course.id)]?[name] ?? "" },
+                                    set: { counts[key(course.id), default: [:]][name] = $0 }
+                                )).labelsHidden().frame(width: 86)
+                            }.font(.callout)
+                        }
+                    }
+                }.padding(10)
+            }.frame(minHeight: 135).border(.quaternary)
+            HStack {
+                Button("Add Remaining Item") {
+                    if let first = editable.first {
+                        let id = initial.last?.course ?? first.id
+                        let chosen = editable.contains { $0.id == id } ? id : first.id
+                        initial.append(PlannedGrade(course: chosen, category: preferredCategory(for: chosen)))
+                    }
+                }.disabled(editable.isEmpty || initial.count >= 200)
+                Button("Duplicate last item") {
+                    if var item = initial.last {
+                        item.id = UUID()
+                        initial.append(item)
+                    }
+                }.disabled(initial.isEmpty || initial.count >= 200)
             }
-        }
-        .padding(20).frame(width: 680, height: 475)
-    }
-
-    @ViewBuilder private var results: some View {
-        if valid, !initial.isEmpty {
-            let forecast = projection()
-            let best = projection(fraction: 1)
-            if let predicted = forecast.average, let upper = best.average {
-                Text("Projected GPA \(number(predicted)) · With full marks \(number(upper))")
-                    .fontWeight(.semibold)
-                Text("\(forecast.courses) of \(eligible.count) courses included")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let target, forecast.courses == eligible.count, best.courses == eligible.count {
-                    if let required = neededShare(target: target) {
-                        Text("To reach \(number(target)), score at least \(percent(required)) of each planned maximum.")
-                            .font(.callout)
-                    } else {
-                        Text("The planned items cannot reach the GPA target, even with full marks.")
-                            .font(.callout).foregroundStyle(.orange)
+            if let scenario, let predicted = scenario.average(), let best = scenario.average(fraction: 1) {
+                let baseline = GoalCourse.total(courses.map(\.goal), prior: scenario.prior)?.average
+                HStack {
+                    Text(goal.cumulative ? "Cumulative" : "Semester").foregroundStyle(.secondary)
+                    Spacer()
+                    metric("Current GPA", baseline)
+                    metric("All zero", scenario.average(fraction: 0))
+                    metric("Forecast GPA", predicted).foregroundStyle(jade)
+                    metric("All full marks", best)
+                }
+                if let target = goal.targetValue {
+                    if let share = scenario.minimumShare(target: target) {
+                        Text("To reach \(number(target)), score at least \(number(share) + "%") of each planned maximum.")
+                    } else if best + 1e-10 < target {
+                        Text("The planned items cannot reach the GPA target, even with full marks.").foregroundStyle(.orange)
                     }
                 }
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(scenario.projected() ?? []) { course in
+                            if scenario.items[course.id] != nil, let percent = course.percent, let points = course.points {
+                                HStack {
+                                    Text(verbatim: course.name)
+                                    Spacer()
+                                    Text(verbatim: "\(number(percent))%   ·   GPA \(number(points))")
+                                }
+                            }
+                        }
+                    }
+                }.frame(height: 64)
+            } else if editable.isEmpty {
+                Text("No unlocked course has usable grades, category weights and a scale.").foregroundStyle(.orange)
+            } else if initial.isEmpty {
+                Text("Enter the remaining graded items you want to simulate.").foregroundStyle(.secondary)
             } else {
-                Text("Complete the course scores, credits and rules to estimate GPA.").foregroundStyle(.secondary)
+                Text("Check the course, category, scores, credits and required item counts.").foregroundStyle(.orange)
             }
-        } else {
-            Text("Add valid remaining items and a GPA scale to see a projection.")
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var eligible: [Course] {
-        courses.filter { $0.grades.rule.excludedFromGPA != true && $0.school?.includedInGpa != false }
-    }
-    private func categoryList(_ course: String) -> [String] { eligible.first { $0.id == course }?.categories ?? [] }
-
-    private var valid: Bool {
-        initial.allSatisfy { item in
-            guard let maximum = GradePoints.number(item.maximum), maximum > 0,
-                  let expected = GradePoints.number(item.expected), expected <= maximum else { return false }
-            return categoryList(item.course).contains(item.category)
-        }
-    }
-
-    private func projection(fraction: Double? = nil) -> GPACreditTotal {
-        let items = Dictionary(grouping: initial, by: \.course)
-        var result = GPACreditTotal()
-        for course in eligible {
-            var future: [String: GradePoints] = [:]
-            guard let credits = GradePoints.number(course.grades.rule.credits), credits > 0 else { continue }
-            if items[course.id] == nil, let points = course.school?.points {
-                result.add(points: points, credits: credits)
-                continue
+            Divider()
+            HStack {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Save Scenario") { save(initial, counts, nil); dismiss() }
+                    .disabled(!initial.isEmpty && scenario == nil)
+                Button("Apply to forecasts") {
+                    guard let scenario, let forecast = scenario.projected() else { return }
+                    var values: [String: String] = [:]
+                    for course in forecast where scenario.items[course.id] != nil {
+                        if let percent = course.percent { values[course.id] = course.forecastText(percent) }
+                    }
+                    save(initial, counts, values)
+                    dismiss()
+                }.keyboardShortcut(.defaultAction).disabled(scenario?.average() == nil)
             }
-            for item in items[course.id, default: []] {
-                guard let maximum = GradePoints.number(item.maximum), let expected = GradePoints.number(item.expected) else { continue }
-                let earned = fraction.map { $0 * maximum } ?? expected
-                future[item.category, default: .empty].add(
-                    course.grades.itemTotals(GradePoints(earned: earned, possible: maximum))
-                )
-            }
-            let schoolScale = course.school?.scale
-            if let percent = course.grades.percent(additions: future),
-               let points = (schoolScale ?? scale)?.points(at: percent) {
-                let bonus = schoolScale == nil ? (GradePoints.number(course.grades.rule.bonus) ?? 0) : 0
-                result.add(points: points + bonus, credits: credits)
-            }
-        }
-        return result
+        }.monospacedDigit().padding(20).frame(width: 760, height: 535)
     }
 
-    private func neededShare(target: Double) -> Double? {
-        guard let best = projection(fraction: 1).average, best >= target - 1e-9 else { return nil }
-        if let floor = projection(fraction: 0).average, floor >= target - 1e-9 { return 0 }
-        var lower = 0.0, upper = 1.0
-        for _ in 0..<36 {
-            let midpoint = (lower + upper) / 2
-            if let result = projection(fraction: midpoint).average, result >= target - 1e-9 { upper = midpoint }
-            else { lower = midpoint }
-        }
-        return upper
+    private func preferredCategory(for id: String) -> String {
+        guard let course = editable.first(where: { $0.id == id }) else { return "" }
+        return course.categories.first { !course.grades.needsItemCount(in: $0) } ?? course.categories.first ?? ""
     }
 
-    private func number(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(2))) }
+    private func metric(_ name: LocalizedStringKey, _ value: Double?) -> some View {
+        VStack(alignment: .leading) {
+            Text(name).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: value.map(number) ?? "—").font(.title3.bold())
+        }.frame(minWidth: 115, alignment: .leading)
+    }
 
-    private func percent(_ fraction: Double) -> String {
-        (ceil(fraction * 10_000 - 1e-7) / 100).formatted(.number.precision(.fractionLength(0...2))) + "%"
+    private func number(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(2...4)).grouping(.never))
     }
 }

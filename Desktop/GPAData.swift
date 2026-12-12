@@ -13,6 +13,12 @@ struct PublishedCourseScore: Codable {
     let course, subject, value: String
 }
 
+struct RemainingItem: Decodable, Identifiable {
+    let id, course, title, category: String
+    let maximum: Double
+    var project: String? = nil
+}
+
 struct SemesterGradeBook: Decodable {
     let semesterId, startDay, endDay, checkedAt: String?
     let lastAttemptAt, syncIssue: String?
@@ -22,6 +28,15 @@ struct SemesterGradeBook: Decodable {
     var records: [SchoolGrade]
     let dynamic: SchoolDynamicGrades?
     let dynamicIssue: String?
+    var categoryHistory: [CategoryObservation]? = nil
+    var ungraded: [RemainingItem]? = nil
+    var fullTaskSnapshot: Bool? = nil
+}
+
+struct CategoryObservation: Decodable {
+    let courseId, day: String
+    let category: [String]
+    let score: Double
 }
 
 struct SchoolDynamicGrades: Decodable {
@@ -83,7 +98,10 @@ struct GradePoints: Codable, Equatable {
     }
 
     static func number(_ text: String?) -> Double? {
-        guard let text, let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+        guard let text else { return nil }
+        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: .widthInsensitive, locale: nil).replacingOccurrences(of: "。", with: ".")
+        guard let value = Double(normalized),
               value.isFinite, (0...1_000_000).contains(value) else { return nil }
         return value
     }
@@ -124,6 +142,8 @@ struct GradePreferences: Codable, Equatable {
     var priorTerms: [String: PriorGPA]?
     var scenarios: [String: [PlannedGrade]]?
     var courseScenarios: [String: [PlannedGrade]]?
+    var itemCounts: [String: [String: String]]?
+    var categoryForecasts: [String: [String: String]]?
 }
 
 struct CourseTaskImpact {
@@ -191,8 +211,35 @@ struct CourseGrades {
 
     func needsItemCount(in group: String) -> Bool { fixedPercentages[group] != nil }
 
+    func withCounts(_ counts: [String: String]) -> Self {
+        var result = self
+        for (group, score) in fixedPercentages {
+            guard let text = counts[group], let count = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  (1...1_000_000).contains(count) else { continue }
+            result.totals[group] = GradePoints(earned: score / 100 * Double(count), possible: Double(count))
+            result.fixedPercentages.removeValue(forKey: group)
+        }
+        return result
+    }
+
     var scenarioCategories: [String] {
         (weights ?? [:]).filter { $0.value > 0 }.keys.sorted()
+    }
+
+    func categoryPercent(_ name: String) -> Double? {
+        totals[name]?.percent ?? fixedPercentages[name]
+    }
+
+    func finalPercent(overrides: [String: String]) -> Double? {
+        guard let weights else { return nil }
+        var final = totals
+        for (name, text) in overrides where !text.isEmpty {
+            guard let weight = weights[name], weight > 0,
+                  let score = GradePoints.number(text), score <= 100 else { return nil }
+            final[name] = GradePoints(earned: score, possible: 100)
+        }
+        guard let result = weightedResult(final, weights: weights), result.weight > 0 else { return nil }
+        return result.sum / result.weight
     }
 
     func impact(of items: [PlannedGrade], assumedCounts: [String: Int] = [:]) -> CourseTaskImpact? {
@@ -353,6 +400,21 @@ struct GPAScale {
 
     func minimumPercent(for points: Double) -> Double? { steps.first { $0.points >= points - 1e-9 }?.minimum }
 
+    // School mappings compare the one-decimal grade. Find the first actual
+    // hundredth which maps to each tier using the same rounding as points(at:).
+    var thresholds: [Step] {
+        guard !ranges.isEmpty else { return steps }
+        return steps.compactMap { step in
+            guard step.minimum <= 100, step.minimum >= 0 else { return nil }
+            let end = Int((step.minimum * 100).rounded())
+            for value in max(0, end - 5)...end {
+                let percent = Double(value) / 100
+                if points(at: percent) == step.points { return Step(minimum: percent, points: step.points) }
+            }
+            return nil
+        }
+    }
+
     static let example = "90=4.0\n80=3.0\n70=2.0\n60=1.0\n0=0.0"
 }
 
@@ -403,22 +465,26 @@ struct OverallEstimate {
     let maximum: Int
     let valid: Bool
 
-    init(records: [SchoolGrade], courses: [String], term: String, preferences: GradePreferences, projected: Bool = false) {
+    init(records: [SchoolGrade], courses: [String], term: String, preferences: GradePreferences, projected: Bool = false,
+         published: [String: SchoolDynamicCourse] = [:]) {
         maximum = preferences.weightedEstimate == false ? 4 : 5
         let scale = GPAScale(GPAScale.example)!
         let groups = Dictionary(grouping: records, by: \.course)
         var aggregate = GPACreditTotal()
         var count = 0
         var validInputs = true
-        for id in Set(courses).union(groups.keys).sorted() {
+        let ids = published.isEmpty ? Set(courses).union(groups.keys) : Set(published.keys)
+        for id in ids.sorted() {
             let key = term + "\u{1f}" + id
             let rule = preferences.rules[key] ?? GradingRule()
-            guard rule.excludedFromGPA != true else { continue }
+            guard rule.excludedFromGPA != true, published[id]?.includedInGpa != false else { continue }
             count += 1
             let percent: Double?
             if projected, let rows = preferences.sectionPlans?[key], !rows.isEmpty {
                 percent = GradeSectionInput.projectedPercent(rows)
                 if percent == nil { validInputs = false }
+            } else if let school = published[id] {
+                percent = school.percent
             } else {
                 percent = CourseGrades(records: groups[id] ?? [], rule: rule, groups: preferences.groups,
                                        excluded: preferences.omitted).percent()
@@ -427,7 +493,7 @@ struct OverallEstimate {
                   let credits = rule.credits.isEmpty ? 1.0 : GradePoints.number(rule.credits), credits > 0 else { continue }
             let bonus: Double
             if maximum == 5 && points > 0 {
-                let names = [id, groups[id]?.first?.subject ?? ""]
+                let names = [id, groups[id]?.first?.subject ?? "", published[id]?.englishName ?? "", published[id]?.name ?? ""]
                 bonus = GradePoints.number(rule.bonus) ?? Self.defaultBonus(names)
             } else {
                 bonus = 0
