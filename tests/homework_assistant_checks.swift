@@ -54,6 +54,8 @@ import Foundation
         checkDeadlinesAndTimetable()
         try checkWidgetAndAttachmentLibrary(in: dir)
         checkGradeAnalysis()
+        checkGoalPlanner()
+        checkRemainingGoal()
         try checkGradeImport(in: dir)
         if let path = CommandLine.arguments.dropFirst().first, let app = Bundle(path: path) {
             checkIconVariants(in: app)
@@ -92,6 +94,87 @@ import Foundation
         let upgraded = try JSONDecoder().decode(GradePreferences.self, from: oldPreferences)
         assert(upgraded.reported == nil && upgraded.scenarios == nil)
         print("Passed: grade CSV, merge preview, zero score, idempotency, local storage, semester boundaries and settings migration.")
+    }
+
+    static func checkRemainingGoal() {
+        let scale = GPAScale("0=0\n60=2\n80=3\n90=4")!
+        let entry = GoalCourse(id: "a", name: "A", percent: 80, points: 3, credits: 2, scale: scale, bonus: 1)
+        let regular = GoalCourse(id: "b", name: "B", percent: 90, points: 4, credits: 1, scale: scale, bonus: 0)
+        assert(near(GoalCourse.maximum([entry,regular]), 14.0/3))
+        let parts = [SchoolGradeCategory(name: "项目学习", englishName: "Project", weight: 60, score: 80,
+                                         level: nil, children: [], estimatedCount: 2),
+                     SchoolGradeCategory(name: "期中/期末", englishName: "", weight: 40, score: 80,
+                                         level: nil, children: [], estimatedCount: nil)]
+        let course = SchoolDynamicCourse(id: "a", name: "A", englishName: "", className: "A", percent: 80,
+                                         points: 3, level: nil, ranges: [], categories: parts, includedInGpa: true)
+        let project = RemainingItem(id: "1", course: "A", title: "Final Project", category: "作业", maximum: 12, project: "项目学习")
+        let exam = RemainingItem(id: "2", course: "A", title: "Final exam", category: "Exam", maximum: 80)
+        func model(_ settings: RemainingSettings = .init(), locked: Bool = false) -> RemainingCourse {
+            RemainingCourse(course: entry, school: course, items: [project, exam], records: [], settings: settings, locked: locked)
+        }
+        let m = model()
+        assert(m.finals.count == 1 && m.taskCount == 1 && near(m.taskWeight, 0.2) && near(m.examWeight, 0.2))
+        assert(near(m.percent(rate: 100), 88) && near(m.percent(rate: 80), 80))
+        assert(model(.init(taskRate: 95)).minimum(for: 4) == 65)
+        assert(model(.init(omitted: ["1"])).taskWeight == 0 && model(.init(examShare: 75)).examWeight == 0.3)
+        let plan = RemainingPlan(courses: [m], target: 5)!
+        assert(plan.reachable == 4 && plan.projection == 4 && plan.rows[0].rate == 80)
+        assert(plan.rows[0].needed(12) == 9.6 && plan.rows[0].needed(80, exam: true) == 64)
+        assert(RemainingPlan(courses: [model(locked: true)], target: 5)!.reachable == 3)
+        let fixed = RemainingCourse(course: regular, school: nil, items: [], records: [])
+        var prior = GPACreditTotal()
+        prior.add(points: 2, credits: 3)
+        assert(RemainingPlan(courses: [m, fixed], target: 4, prior: prior)!.reachable == 3)
+        assert(RemainingPlan(courses: [m], target: 0, protect: true)!.projection == 3)
+        print("Passed: weighted GPA limit, finals, project assignments, locked and omitted scores, fixed-rate and cumulative planning.")
+    }
+
+    static func checkGoalPlanner() {
+        let scale = GPAScale("0=0\n60=2\n80=3\n90=4")!
+        let a = GoalCourse(id: "a", name: "A", percent: 89, points: 3, credits: 1, scale: scale, bonus: 0)
+        let b = GoalCourse(id: "b", name: "B", percent: 79, points: 2, credits: 2, scale: scale, bonus: 0)
+        let plan = SemesterGoal(courses: [a,b], target: 3.3)!
+        assert(plan.changes.map(\.id).sorted() == ["a", "b"] && abs(plan.projection - 10.0/3) < 1e-8)
+        assert(SemesterGoal(courses: [a,b], target: 3.5, locked: ["b"])!.ceiling < 3.5)
+        assert(SemesterGoal(courses: [a,b], target: 2)!.changes.isEmpty)
+        var prior = GPACreditTotal()
+        prior.add(points: 2, credits: 3)
+        assert(SemesterGoal(courses: [a,b], target: 3.1, prior: prior)!.ceiling == 3)
+        assert(GradingRule().planningCredits == 1)
+        let fixed = GoalCourse(id: "c", name: "C", percent: nil, points: nil, credits: 1, scale: nil, bonus: 0)
+        assert(SemesterGoal(courses: [a,fixed], target: 3) == nil)
+        let c = GoalCourse(id: "c", name: "C", percent: 79, points: 2, credits: 1, scale: scale, bonus: 0)
+        let balanced = SemesterGoal(courses: [a, c], target: 3.5)!
+        let focused = SemesterGoal(courses: [a, c], target: 3.5, fewestCourses: true)!
+        assert(balanced.changes.map(\.rise) == [1, 1])
+        assert(focused.changes.map(\.id) == ["c"] && focused.changes[0].threshold == 90)
+        assert(focused.projection == 3.5 && balanced.projection == 3.5)
+        assert(a.holdPercent == 80 && a.nextTier?.minimum == 90)
+        let old = #"{"lockedCourses":[],"cumulative":false,"pastAverage":"","pastCredits":"","target":"3.75"}"#
+        var settings = try! JSONDecoder().decode(GoalSettings.self, from: Data(old.utf8))
+        assert(settings.targetValue == 3.75 && settings.forecast(a)?.points == 3)
+        settings.setForecast("９０．５", for: a.id)
+        assert(settings.forecast(a)?.points == 4)
+        settings.setForecast("101", for: a.id)
+        assert(settings.forecast(a) == nil)
+        settings.lockedCourses.insert(a.id)
+        assert(settings.forecast(a)?.points == 3)
+        settings.cumulative = true
+        assert(settings.prior == nil)
+        settings.pastAverage = "3.20"
+        settings.pastCredits = "5"
+        assert(near(GoalCourse.total([a], prior: settings.prior!)?.average, 19.0 / 6))
+        let earlier = GradingRule(pastPoints: ["": GradePoints(earned: 340, possible: 400)])
+        let math = CourseGrades(records: [], rule: earlier)
+        let model = TaskProjection.Course(goal: a, grades: math)
+        let tasks = [PlannedGrade(course: "a"), PlannedGrade(course: "a")]
+        let trial = TaskProjection(courses: [model], items: tasks, prior: GPACreditTotal())!
+        assert(trial.minimumShare(target: 4) == 100 && trial.minimumShare(target: 3) == 70)
+        assert(trial.average(fraction: 0) == 0 && trial.average() == 3 && trial.average(fraction: 1) == 4)
+        assert(trial.minimumShare(target: 4.1) == nil)
+        let combined = TaskProjection(courses: [model], items: tasks, prior: prior)!
+        assert(combined.average(fraction: 1) == 2.5 && combined.minimumShare(target: 2.5) == 100)
+        assert(TaskProjection(courses: [model], items: [PlannedGrade(course: "absent")], prior: prior) == nil)
     }
 
     static func checkGradeAnalysis() {
@@ -175,6 +258,14 @@ import Foundation
         assert(near(reconciled.neededCategoryPercent(target: 90, in: "Exam"), 96))
         assert(school.scale?.points(at: 89.94) == 3.3 && school.scale?.points(at: 89.96) == 4)
         assert(school.scale?.minimumPercent(for: 4) == 90)
+        let threshold = school.scale!.thresholds.first { $0.points == 4 }!.minimum
+        assert(school.scale?.points(at: threshold) == 4)
+        assert(school.scale?.points(at: (threshold * 100 - 1).rounded() / 100) == 3.3)
+        assert(near(reconciled.finalPercent(overrides: ["Exam": "100"]), 91.6))
+        assert(near(reconciled.finalPercent(overrides: ["Work": "0"]), 36.6))
+        assert(reconciled.finalPercent(overrides: ["Exam": "110"]) == nil)
+        assert(near(reconciled.withCounts(["Exam": "2"]).percent(additional: GradePoints(earned: 20, possible: 20),
+                                                                  to: "Exam"), 89.33333333333))
 
         let work = PlannedGrade(course: "c", category: "Work", maximum: "10", expected: "10")
         let secondWork = PlannedGrade(course: "c", category: "Work", maximum: "100", expected: "95")
@@ -315,17 +406,63 @@ import Foundation
 
     static func checkDeadlinesAndTimetable() {
         let now = Beijing.parse("2026-11-19T12:00:00+08:00")!
-        func sample(_ id: String, _ due: Date, _ pending: Bool = true) -> Assignment {
-            let date = ISO8601DateFormatter().string(from: due)
+        func sample(_ id: String, _ due: Date?, _ pending: Bool = true, grade: String? = nil,
+                    status: String = "未提交") -> Assignment {
+            let date = due.map { ISO8601DateFormatter().string(from: $0) }
             return Assignment(id: id, course: "math", subject: "Math", title: id, brief: id,
-                              kind: "assignment", status: "未提交", submissionBucket: "unsubmitted",
-                              originalTitle: id, original: "", taskType: "", submission: nil, grade: nil,
+                              kind: "assignment", status: status, submissionBucket: "unsubmitted",
+                              originalTitle: id, original: "", taskType: "", submission: nil, grade: grade,
                               assignedDay: "2026-11-18", due: date, actions: [], attachments: [],
                               pending: pending, translated: false, detailPending: false)
         }
         let yesterday = sample("due-today", now.addingTimeInterval(3_600))
+        for source in [sample("zero", now.addingTimeInterval(-1), grade: "0 / 100"),
+                       sample("future", now.addingTimeInterval(60), grade: "100 / 100"),
+                       sample("level", nil, grade: "A"),
+                       sample("graded", now, status: "已批改")] {
+            for override in [true, false, nil] {
+                let task = source.resolvingCompletion(override)
+                assert(task.isGraded && task.statusLabel == "Graded")
+                assert(!task.pending && task.localCompletion == nil)
+                assert(!task.overdue(at: now) && !task.dueToday(at: now))
+                assert(task.deadlinePriority(at: now) == nil)
+                assert(HomeworkReminders.upcoming([task], at: now).isEmpty)
+                assert(SidebarSort.urgency.sections(rows: [task], pins: [], now: now).first?.id == "Other assignments")
+            }
+        }
+        assert(!sample("review", now, false, status: "批改中").isGraded)
+        assert(yesterday.resolvingCompletion(true).pending == false)
+        assert(yesterday.deadlinePriority(at: now) == .today)
+        assert(sample("late", now.addingTimeInterval(-1)).deadlinePriority(at: now) == .overdue)
+        assert(sample("soon", now.addingTimeInterval(72 * 3600)).deadlinePriority(at: now) == .soon)
+        assert(sample("later", now.addingTimeInterval(72 * 3600 + 1)).deadlinePriority(at: now) == .later)
+        assert(sample("done", now.addingTimeInterval(-1), false).deadlinePriority(at: now) == nil)
         var offline = yesterday
         offline.pending = false
+        var local = offline
+        local.localCompletion = true
+        let earlier = sample("a", now.addingTimeInterval(-3600))
+        let sameTime = sample("b", now.addingTimeInterval(-3600))
+        let overdue = sample("c", now.addingTimeInterval(-60))
+        let soon = sample("soon", now.addingTimeInterval(72 * 3600))
+        let later = sample("later", now.addingTimeInterval(72 * 3600 + 1))
+        let undated = sample("undated", nil)
+        let schoolDone = sample("submitted", now.addingTimeInterval(-7200), false)
+        var pinnedDone = sample("pinned", nil, false)
+        pinnedDone.localCompletion = true
+        let rows = [local, schoolDone, later, undated, soon, overdue, sameTime, earlier, pinnedDone]
+        let sections = SidebarSort.urgency.sections(rows: rows + [sample("today", now)], pins: [pinnedDone], now: now)
+        assert(sections.map(\.id) == ["Pinned", "Overdue", "Due Today", "Within 72 hours", "Later",
+                                      "No due date", "Other assignments", "Marked complete"])
+        assert(sections.flatMap(\.tasks).map(\.id) ==
+               ["pinned", "a", "b", "c", "today", "soon", "later", "undated", "submitted", local.id])
+        let advanced = SidebarSort.urgency.sections(rows: [soon], pins: [], now: now.addingTimeInterval(73 * 3600))
+        assert(advanced.map(\.id) == ["Overdue"])
+        assert(CompletionFilter(rawValue: "Done locally")?.label == "Marked complete")
+        var localOnly = AssignmentFilters().semesterSearch
+        localOnly.completion = .local
+        assert(localOnly.apply(to: [offline, local, yesterday], now: now).count == 1)
+        assert(localOnly.apply(to: [offline, local, yesterday], now: now).first?.localCompletion == true)
         var completion = AssignmentFilters()
         completion.range = .all
         completion.completion = .unfinished

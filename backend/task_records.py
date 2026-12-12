@@ -71,6 +71,26 @@ def published_grade(row, detail):
     return None
 
 
+def pending_maximum(row, detail):
+    """Only expose the possible points of a numeric, ungraded task."""
+    if (field(row, detail, "scoreType") not in (1, "1")
+            or str(field(row, detail, "learningTaskState")) not in ("2", "3", "5")
+            or flag(field(row, detail, "isSynchroToMobiled"))
+            or flag(field(row, detail, "isExempt")) or field(row, detail, "finishState") in (6, "6")):
+        return None
+    maximum = number(field(row, detail, "totalScore"))
+    if maximum and 0 < float(maximum) <= 1_000_000:
+        return float(maximum)
+
+
+def project_name(detail):
+    projects = detail.get("evaProjects")
+    if isinstance(projects, list) and len(projects) == 1 and isinstance(projects[0], dict):
+        name = projects[0].get("name") or projects[0].get("eName")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+
+
 def task_metadata(row, detail, title, content, attachments=()):
     task_type = detail.get("learningTaskTypeName") or row.get("typeName") or row.get("typeEName") or ""
     submit_time = detail.get("stuCommitTime")
@@ -97,10 +117,12 @@ def task_metadata(row, detail, title, content, attachments=()):
         kind = "assignment"
     else:
         kind = "uncertain"
+    maximum = pending_maximum(row, detail)
     return {
         "task_type": task_type,
         "kind": kind,
         "submission_state": state,
+        **({"pending_maximum": maximum, "project": project_name(detail)} if maximum else {}),
         "submission_closed": flag(field(row, detail, "isFirstSubmissionClosed")),
         "grade": grade,
     }

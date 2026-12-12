@@ -4,6 +4,7 @@ private let schoolURL = URL(string: "https://naisstu.schoolis.cn/Home#!/task/lis
 
 struct AssignmentWindow: View {
     @ObservedObject var store: AssignmentStore
+    @State private var previousListFilters: AssignmentFilters?
     @State private var filtersOpen = false
     @FocusState var searchFocused: Bool
 
@@ -30,9 +31,24 @@ struct AssignmentWindow: View {
             }
             Divider()
             AssignmentSplit {
-                assignmentList(rows)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(panel)
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        listShortcut(.unfinished, title: "To Do", icon: "clock", color: .orange,
+                                     count: store.snapshot.tasks.filter(\.pending).count)
+                        listShortcut(.local, title: "Marked complete", icon: "checkmark.circle.fill", color: .green,
+                                     count: store.snapshot.tasks.filter { $0.localCompletion == true }.count)
+                        Spacer(minLength: 0)
+                        Picker("Sort assignments", selection: $store.sidebarSort) {
+                            ForEach(SidebarSort.allCases, id: \.self) { sort in
+                                Text(LocalizedStringKey(sort.rawValue)).tag(sort)
+                            }
+                        }
+                        .labelsHidden().pickerStyle(.menu).controlSize(.small).fixedSize()
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    Divider()
+                    assignmentList(rows).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.background(panel)
             } detail: {
                 Group {
                     if let task = store.selectedTask {
@@ -79,7 +95,6 @@ struct AssignmentWindow: View {
 
     private var controls: some View {
         HStack(spacing: 9) {
-            Toggle("Deadline View", isOn: $store.filters.deadlineView).toggleStyle(.button)
             Picker("Assigned Date", selection: Binding(
                 get: { store.filters.effectiveRange },
                 set: { store.filters.range = $0 }
@@ -92,6 +107,9 @@ struct AssignmentWindow: View {
             .disabled(store.filters.usesAllAssignedDates)
             .help("Deadline View and deadline filters include all assigned dates.")
             Spacer(minLength: 8)
+            if !store.filters.search.isEmpty, store.filters != store.filters.semesterSearch {
+                Button("Search whole semester") { store.filters = store.filters.semesterSearch }.buttonStyle(.link)
+            }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search assignments", text: $store.filters.search)
@@ -144,21 +162,14 @@ struct AssignmentWindow: View {
                     Placeholder(icon: "tray", title: store.snapshot.tasks.isEmpty ? "No Assignments Yet" : "No Matching Assignments",
                                 subtitle: store.snapshot.tasks.isEmpty ? "Click Sync Now to fetch your school assignments." : "Try another date or change the filters.")
                     if !store.snapshot.tasks.isEmpty {
-                        Button("Clear Filters") { store.filters = AssignmentFilters() }
+                        Button("Search whole semester") { store.filters = store.filters.semesterSearch }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                let pinned = store.pinnedTasks
-                let shown = Set(pinned.map(\.id))
-                let other = rows.filter { !shown.contains($0.id) }
+                let sections = store.sidebarSort.sections(rows: rows, pins: store.pinnedTasks, now: store.now)
                 List(selection: $store.selectedID) {
-                    if !pinned.isEmpty {
-                        Section("Pinned") {
-                            ForEach(pinned) { task in assignmentRow(task) }
-                        }
-                    }
-                    ForEach(store.filters.deadlineView ? TaskDay.deadlineGroups(other) : TaskDay.groups(other)) { day in
+                    ForEach(sections) { day in
                         Section(LocalizedStringKey(day.label)) {
                             ForEach(day.tasks) { task in assignmentRow(task) }
                         }
@@ -171,13 +182,41 @@ struct AssignmentWindow: View {
         }
     }
 
+    private func listShortcut(_ scope: CompletionFilter, title: LocalizedStringKey, icon: String,
+                              color: Color, count: Int) -> some View {
+        var scopeFilters = AssignmentFilters().semesterSearch
+        scopeFilters.completion = scope
+        let active = store.filters == scopeFilters
+        return Button {
+            if active {
+                store.filters = previousListFilters ?? AssignmentFilters()
+                previousListFilters = nil
+            } else {
+                if store.filters.completion != .local && store.filters.completion != .unfinished || previousListFilters == nil {
+                    previousListFilters = store.filters
+                }
+                store.filters = scopeFilters
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon).foregroundStyle(color)
+                Text(title)
+                Text(verbatim: String(count)).monospacedDigit().fontWeight(.bold)
+            }
+            .font(.callout).padding(.horizontal, 9).padding(.vertical, 4)
+            .background(color.opacity(active ? 0.22 : 0.09), in: Capsule())
+            .overlay { if active { Capsule().strokeBorder(color, lineWidth: 1.5) } }
+        }.buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
     private func assignmentRow(_ task: Assignment) -> some View {
         TaskListRow(task: task, now: store.now, pin: store.pinState(task.id), writing: store.isInProgress(task.id))
             .tag(task.id)
-            .listRowInsets(EdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 12))
+            .listRowInsets(EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
             .accessibilityElement(children: .combine)
             .contextMenu {
-                CompletionActions(task: task, store: store)
+                if !task.isGraded { CompletionActions(task: task, store: store) }
                 PinMenu(task: task, store: store)
             }
     }
@@ -215,10 +254,13 @@ private struct CompletionActions: View {
     let task: Assignment
     @ObservedObject var store: AssignmentStore
     var body: some View {
-        Button(task.pending ? "Mark Finished" : "Mark Unfinished") {
-            store.setCompletion(task.pending, for: task.id)
+        if task.localCompletion != true {
+            Button("Mark complete") { store.setCompletion(true, for: task.id) }
         }
-        if store.localCompletion(task.id) != nil {
+        if !task.pending {
+            Button("Mark Unfinished") { store.setCompletion(false, for: task.id) }
+        }
+        if task.localCompletion != nil {
             Button("Use School Status") { store.setCompletion(nil, for: task.id) }
         }
     }
@@ -257,6 +299,28 @@ private struct PinMenu: View {
     }
 }
 
+private extension DeadlinePriority {
+    var color: Color {
+        switch self {
+        case .overdue: .red
+        case .today: .orange
+        case .soon: .blue
+        case .later: .secondary
+        }
+    }
+    var label: LocalizedStringKey {
+        LocalizedStringKey(rawValue)
+    }
+    var symbol: String {
+        switch self {
+        case .overdue: "exclamationmark.circle.fill"
+        case .today: "clock.fill"
+        case .soon: "clock"
+        case .later: "calendar"
+        }
+    }
+}
+
 private struct TaskListRow: View {
     let task: Assignment
     let now: Date
@@ -265,57 +329,55 @@ private struct TaskListRow: View {
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 5) {
-                    if let pin {
-                        Image(systemName: pin == .global ? "pin.fill" : "pin")
-                            .font(.system(size: 9))
-                            .foregroundStyle(prominence == .increased ? Color.white : jade)
-                            .help(pin == .global ? "Pin Globally" : "Pin in Filtered Results")
-                    }
-                    if writing {
-                        Image(systemName: "pencil.line")
-                            .font(.system(size: 9))
-                            .foregroundStyle(prominence == .increased ? Color.white : jade)
-                            .help("You are writing this assignment")
-                    }
-                    let status = Text(LocalizedStringKey(task.statusLabel))
-                    Text("\(task.subject) · \(status)")
+        let urgency = task.deadlinePriority(at: now)
+        let finished = task.localCompletion == true
+        let submitted = task.submissionBucket == "submitted" && task.kind != "record" && task.status != "已归档"
+        let marker: Color = task.isGraded ? .purple : finished ? .green : urgency?.color ?? (submitted ? .teal : .secondary)
+        let selected = prominence == .increased
+        let badge: LocalizedStringKey = finished ? "Marked complete" : urgency?.label ?? LocalizedStringKey(task.statusLabel)
+        let icon = task.isGraded ? "checkmark.seal.fill" : finished ? "checkmark.circle.fill" : urgency?.symbol ?? (submitted ? "paperplane.fill" : "doc.text")
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Label(badge, systemImage: icon)
+                    .labelStyle(.titleAndIcon)
+                    .font(.system(size: 12, weight: .bold))
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(marker.opacity(selected ? 0.8 : 0.19), in: Capsule())
+                    .fixedSize()
+                if let pin {
+                    Image(systemName: pin == .global ? "pin.fill" : "pin")
                 }
-                .font(.caption)
-                .foregroundStyle(prominence == .increased ? Color.white : Color.secondary)
-                .lineLimit(1)
-                Text(task.brief)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                if task.title != task.brief {
-                    Text(task.title)
-                        .font(.caption2)
-                        .foregroundStyle(prominence == .increased ? Color.white : Color.secondary)
-                        .lineLimit(1)
-                        .help(task.title)
-                }
+                if writing && !finished { Image(systemName: "pencil.line").help("You are writing this assignment") }
+                Text(task.subject).font(.callout).lineLimit(1)
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .trailing, spacing: 5) {
-                if let due = Beijing.parse(task.due), task.kind != "record" {
-                    Text(Beijing.dueLabel(due, relativeTo: now))
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(task.overdue(at: now) && prominence != .increased ? Color.orange : Color.primary)
-                    if task.overdue(at: now) {
-                        Text("Overdue").font(.caption2)
-                    }
+            Text(task.brief)
+                .font(.system(size: 14, weight: .medium)).lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+            if task.title != task.brief {
+                Text(task.title).font(.caption).lineLimit(1).help(task.title)
+            }
+            HStack(spacing: 6) {
+                if task.localCompletion == false {
+                    Label("Marked incomplete", systemImage: "circle.dashed")
                 }
+                if !task.isGraded, let due = Beijing.parse(task.due), task.kind != "record" {
+                    Label(Beijing.dueLabel(due, relativeTo: now), systemImage: "calendar")
+                }
+                Spacer(minLength: 0)
                 if let grade = task.grade {
-                    Text(grade).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    Text(grade).fontWeight(.bold).foregroundStyle(selected ? Color.white : .purple)
                 }
             }
-            .fixedSize()
+            .font(.caption).monospacedDigit()
         }
-        .padding(.vertical, 2)
+        .foregroundStyle(selected ? Color.white : Color.primary)
+        .padding(.vertical, 7).padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(marker.opacity(selected ? 0.2 : finished ? 0.15 : 0.08), in: RoundedRectangle(cornerRadius: 6))
+        .overlay(alignment: .leading) {
+            Capsule().fill(marker).frame(width: 4).padding(.vertical, 4).accessibilityHidden(true)
+        }
     }
 }
 
@@ -334,18 +396,27 @@ private struct TaskDetail: View {
                         Spacer()
                         PinMenu(task: task, store: store)
                     }
-                    HStack {
-                        CompletionActions(task: task, store: store)
-                        if let finished = store.localCompletion(task.id) {
-                            Text(finished ? "Finished on this Mac" : "Unfinished on this Mac").font(.caption)
+                    if !task.isGraded {
+                        HStack {
+                            CompletionActions(task: task, store: store)
+                            if let finished = task.localCompletion {
+                                Text(finished ? "Marked complete" : "Marked incomplete").font(.caption)
+                            }
                         }
                     }
                     Text(task.title).font(.system(size: 23, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(LocalizedStringKey(task.statusLabel))
-                        .font(.caption.weight(.semibold)).foregroundStyle(jade)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(jade.opacity(0.12), in: Capsule())
+                    if task.isGraded {
+                        Label("Graded · Read only", systemImage: "lock.fill")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.purple)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.purple.opacity(0.12), in: Capsule())
+                    } else {
+                        Text(LocalizedStringKey(task.statusLabel))
+                            .font(.caption.weight(.semibold)).foregroundStyle(jade)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(jade.opacity(0.12), in: Capsule())
+                    }
                 }
                 HStack(alignment: .top, spacing: 18) {
                     field("Assigned", task.assignedDay.flatMap(Beijing.parseDay).map(Beijing.dayLabel))
@@ -369,7 +440,7 @@ private struct TaskDetail: View {
                         }
                     }
                 }
-                if let submission = task.submission {
+                if !task.isGraded, let submission = task.submission {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("How to Submit").font(.headline)
                         Text(submission).fixedSize(horizontal: false, vertical: true)
@@ -391,13 +462,21 @@ private struct TaskDetail: View {
                 DisclosureGroup("Original Text", isExpanded: $showOriginal) {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(task.originalTitle).fontWeight(.semibold)
-                        Text(task.original.isEmpty ? "The teacher did not provide any text." : task.original)
+                        if task.indexedOnly == true {
+                            Text("Semester list entry. Open the school task list for the original and attachments.")
+                        } else {
+                            Text(task.original.isEmpty ? "The teacher did not provide any text." : task.original)
+                        }
                     }
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 8)
                 }
-                submissionSection(task)
+                if !task.isGraded {
+                    submissionSection(task)
+                } else if !store.submissionFiles(task.id).isEmpty {
+                    Button("Reveal Folder") { store.revealSubmissionFolder(task.id) }
+                }
                 Divider()
                 Button { store.open(schoolURL) } label: {
                     Label("Open School Task List", systemImage: "arrow.up.right")
@@ -410,6 +489,9 @@ private struct TaskDetail: View {
             .padding(22)
         }
         .accessibilityLabel("Assignment Details")
+        .onChange(of: task.isGraded) { _, graded in
+            if graded { confirmSubmit = false }
+        }
         .alert("Submit this assignment?", isPresented: $confirmSubmit) {
             Button("Cancel", role: .cancel) {}
             Button("Submit") { store.submitToSchool(task) }
@@ -493,7 +575,7 @@ private struct TaskDetail: View {
                 else { Text("Not specified") }
             }
             .font(.callout.weight(.semibold))
-            .foregroundStyle(overdue ? Color.orange : Color.primary)
+            .foregroundStyle(overdue ? Color.red : Color.primary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -547,7 +629,7 @@ private struct AssignmentFilterPopover: View {
                 Button("Reset") { store.resetFilters() }.buttonStyle(.link)
             }
             Picker("Completion", selection: $store.filters.completion) {
-                ForEach(CompletionFilter.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
+                ForEach(CompletionFilter.allCases, id: \.self) { Text(LocalizedStringKey($0.label)).tag($0) }
             }.pickerStyle(.segmented)
             Text("Submission Status").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             HStack(spacing: 13) {
@@ -576,7 +658,10 @@ private struct AssignmentFilterPopover: View {
                 ScrollView {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 9) {
                         ForEach(store.courses, id: \.id) { course in
-                            Toggle(course.label, isOn: membership(course.id, in: $store.filters.courses))
+                            let alias = store.snapshot.tasks.first { $0.course == course.id }?.courseEnglish
+                            let label = alias.flatMap { $0.isEmpty || $0 == course.label ? nil : $0 }
+                                .map { course.label + " · " + $0 } ?? course.label
+                            Toggle(label, isOn: membership(course.id, in: $store.filters.courses)).help(label)
                         }
                     }
                 }

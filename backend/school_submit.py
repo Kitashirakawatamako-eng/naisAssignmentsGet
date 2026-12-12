@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 import school_tasks as school
+from task_records import published_grade
 
 MAX_FILES = 10
 MAX_BYTES = 300 * 1024 * 1024
@@ -57,6 +58,16 @@ def prepare(files, folder):
     return prepared
 
 
+def ensure_ungraded(client, task_id):
+    detail = client.get("/api/LearningTask/GetDetail", learningTaskId=task_id)
+    if not isinstance(detail, dict):
+        raise SubmitError("无法核对作业评分状态，请刷新后重试。")
+    if published_grade({}, detail) or str(detail.get("learningTaskState")) == "4":
+        raise SubmitError("这项作业已评分，无法再次提交。")
+    if detail.get("learningTaskState") is None and detail.get("isSynchroToMobiled") is None:
+        raise SubmitError("无法核对作业评分状态，请刷新后重试。")
+
+
 def submit(client, task_id, files, remark=""):
     """Upload every file, then call Save with the same payload the web page sends."""
     files = [Path(path) for path in files]
@@ -64,6 +75,7 @@ def submit(client, task_id, files, remark=""):
     documents = []
     with tempfile.TemporaryDirectory(prefix="sp-submit-") as folder:
         files = prepare(files, folder)
+        ensure_ungraded(client, task_id)
         for path in files:
             uploaded = client.upload("/api/LearningTask/UploadDocument", path)
             documents.append({
@@ -76,4 +88,6 @@ def submit(client, task_id, files, remark=""):
             })
     payload = {"learningTaskId": task_id, "remark": remark,
                "learningTaskStudentDocuments": documents}
+    # A teacher can publish a grade while a large attachment is uploading.
+    ensure_ungraded(client, task_id)
     return school.unwrap(client._json_request("/api/LearningTask/Save", {}, body=payload))

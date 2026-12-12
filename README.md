@@ -4,7 +4,7 @@
 
 ## 从 GitHub 安装
 
-1. 在仓库页面点 **Code → Download ZIP**，解压整个文件夹。也可以克隆仓库。
+1. 在[最新发布页](https://github.com/Kitashirakawatamako-eng/naisAssignmentsGet/releases/latest)下载 macOS 安装脚本包，解压整个文件夹。也可以在仓库页面点 **Code → Download ZIP**。
 2. 双击文件夹里的 **安装并打开.command**。首次使用时如果系统提示安装 Apple 命令行工具，按提示完成，再运行一次。若无法双击，可以打开「终端」，输入 `zsh` 后加一个空格，将安装文件拖进终端，再按回车。
 3. 安装完成后会打开 **作业速览**。进入 **设置**，填写自己的学校账号和密码，再点 **保存并验证**。学校要求验证码时，在应用里打开 **学校登录窗口** 完成验证，再点 **保存登录**。
 
@@ -16,8 +16,9 @@
 
 - **作业**默认显示今天布置的任务，也可以查看昨天、近 3 天、近 7 天和本月。支持同时勾选多个科目、任务类型、提交状态，可把当前筛选里的待办导出为 Markdown。
 - **置顶**可从任务详情或列表右键菜单开启，分两种：**全局置顶**不受当前筛选影响，始终显示在列表顶部；**仅当前筛选**只在任务符合筛选条件时置顶。列表里实心图钉表示全局，空心表示筛选内。置顶状态会留在本机。
+- **按紧急程度**排序时，置顶任务仍在最上方，接下来依次显示逾期和临近截止的任务。已标记完成的任务排在末尾。已批改的任务显示紫色标记，无论截止日期如何都只能查看。
 - **任务详情**包含要点、截止时间、老师原文、附件和已发布成绩。作业列表与详情之间的宽度可拖动，应用会记住位置。
-- **同步**在应用运行时按北京时间工作日 08:00–20:00 每分钟检查一次，也可以点 **立即同步**。只查询本月的新任务，按日更新本地记录。
+- **同步**在应用运行时按北京时间工作日 08:00–20:00 每分钟检查一次，也可以点 **立即同步**。按日更新学期任务索引，近期任务会同步详情。
 - **课表**可查看今天、本周和下周。在 Mac 菜单栏可以看当前与下一节课，也可在应用内打开 **课表小窗**。打开应用同步后，右键桌面，选择 **编辑小组件 → 作业速览 / Assignment Overview → 课表 / Timetable**。小组件提供小号和中号，点击可打开完整课表。
 
 连接暂时失败时，应用会保留上一次结果，并在同步时段自动重试。单条详情失败也会在下一轮补查。学校要求额外验证时，可以从设置打开学校登录窗口。图片和文档里的要求需要打开附件查看。
@@ -39,7 +40,8 @@
 ## 账号与隐私
 
 - **设置 → 学校账号** 可以添加多个账号。每个账号的登录会话、作业、成绩、附件和报告都保存在 `Users/<账号>/`，互相看不到；自动登录凭据在钥匙串里也按账号分开。切换账号会重启应用。
-- 应用运行时只请求 `naisstu.schoolis.cn`，附件只从 `*.schoolis.cn` 下载。后端会拒绝指向其他地址的请求，代码里没有遥测或统计上报。
+- 校宝同步通过 `naisstu.schoolis.cn` 进行，附件只从 `*.schoolis.cn` 下载。使用 AI 助手时会按下方说明连接你配置的服务。
+- 作业助手里可以填「额外要求」（例如只写答案、每题三行、用中文解释），按作业分别记住，生成时会附在系统提示词里。
 - 作业助手默认关闭。**设置 → AI 助手** 可选 Google Gemini，或任何兼容 OpenAI `/chat/completions` 的服务：填自己的 Base URL、模型名和 Key，密钥按提供商分别存在钥匙串。PDF 和图片会先在本机渲染成页面图再发给模型，模型自己读题、图和表格；页数多时按每 4 页一批分次发送，相邻批次重叠 1 页，跨页的题不会被切断；最多 24 页。PPTX/PPT/DOCX/XLSX 在装了 LibreOffice 时会整页转成图片；没装时 PPTX 会把幻灯片里的图片按原图发送，并附上文字。RTF 与纯文本仍抽成文字。只有你点 **Yes — Generate Answers** 时，当次作业正文和所选文件才会发给你选的那家。
 
 ## 本机文件
@@ -52,7 +54,13 @@
 
 在 **设置 → 桌面小组件 → 预览小组件** 可先查看当前数据和主题，也可以请求刷新。实际桌面刷新时间由 macOS 决定。设计稿、功能入口及本轮检查步骤见 [设计与验收说明](DESIGN_REVIEW.md)。
 
-在 **成绩** 页可同步当前学期的校宝动态成绩和已发布的任务分数。点开课程可查看考勤、参与度、作业、考试等实际计分类别的权重和成绩，以及该课的绩点换算表。**成绩工具 → 导入校宝成绩采集文件** 支持选择包含校宝原始成绩响应的采集目录。同步和导入只存成绩所需字段。
+在 **成绩** 页可同步当前学期的校宝动态成绩、已发布的任务分数和待评分项目的满分与类别。点开课程可查看考勤、参与度、作业、考试等实际计分类别的权重和成绩，以及该课的绩点换算表。**成绩工具 → 导入校宝成绩采集文件** 支持选择包含校宝原始成绩响应的采集目录。同步和导入只存成绩所需字段。
+
+在 **成绩 → 目标 GPA 规划 → 剩余任务与期末** 输入目标，查看各科任务得分率和期末所需分数。展开课程可查看每项应得分数，取消不计分的任务，修改已有计分项数和期末占考试类别的比例，或指定任务得分率再反推期末。默认方案尽量降低各科中最高的得分要求，可能允许某科降档。勾选 **优先保住当前档位** 可尽量保住每科现有绩点。
+
+**各科满绩加权上限** 按每门课的换算表最高绩点乘学分，求和后除以总学分。未填学分时暂按 1 学分。**剩余项目可达上限** 保留已发布成绩和指定条件，只把还可调整的项目按满分计算。累计模式下两种上限都会计入已有学分和绩点。
+
+校宝未拆分期中和期末时，默认期末占该类别的一半。类别内按每项得分率平均，未计分且没有待评任务的类别暂不参与权重分配。未公布的其他作业、老师另行调整的权重及历史计分项数误差都会影响结果。建议按实际给分单位向上取整，并在校宝更新后重新同步。
 
 打开课程的 **下次任务对本课绩点的影响**，可逐条添加任务，选择校宝类别并填写得分和满分。试算显示受影响类别的分数、课程总评和绩点变化。需要时可以补填已有计分项数做假设。单科试算使用学校的类别权重和换算区间，多科 GPA 试算仍需按校方记录填写学分。计算方式见 [GPA 分析方案](GPA_PLAN.md)。
 
@@ -79,15 +87,13 @@
 - `tests/` 是离线测试。已有 Python 3.13 的开发环境可运行 `python3 -B -m unittest discover -s tests`。
 
 
-## Gemini homework assistant
+## AI homework assistant
 
-Open **Settings → AI Assistant → Get a free Gemini API key**. Create a key in Google AI Studio from a project on the **Free tier with billing disabled**. Paste it into the app, confirm that billing is disabled, and save it to macOS Keychain. Do not share your key in chat. The app cannot inspect project billing from a key; a billing-enabled project can incur charges, even for the same model. Regional availability and free quotas apply.
-
-The assistant uses only `gemini-4-hydrogen`, currently listed with free input/output on Google's Free tier. It does not use paid fallback models, paid tools, or automatically retry quota failures. It never reads an old OpenAI key. Check [Google pricing](https://aistudio.google.com/docs/pricing) and your project tier before use.
+In **Settings → AI Assistant**, choose Gemini or an OpenAI-compatible service. Check the provider’s pricing and privacy terms before use. Store your key in macOS Keychain and keep it private.
 
 Deadline reminders default to 24 hours before the due date. Allow notifications in macOS System Settings and enable reminders in the app. Scheduled notifications may appear while the app is closed; new or changed deadlines require the app to run and sync. Delivery depends on macOS notification settings and Focus.
 
-Click a reminder or **AI Assistant**, select the assignment and necessary files, and click **Yes — Generate Answers**. Only this explicit action sends assignment text and selected files to Google Gemini. Google may use free-tier content to improve its products. School credentials and session cookies are not sent. Supported inputs: PDF, DOCX, PNG/JPG/WebP, UTF-8 TXT/MD/CSV (10 MB per file, 20 MB total). DOCX is read as text; export to PDF for diagrams or visual layout. The app does not fetch external attachment links.
+Click a reminder or **AI Assistant**, select the assignment and necessary files, and click **Yes — Generate Answers**. This sends the assignment text, any extra requirements and selected file contents to your chosen provider. Review the draft in the app’s Markdown reader before submitting.
 
 Answers are saved as Markdown drafts in the app data directory under **AI Homework/**. Use **Export File** or **Show in Finder**, and review before submitting yourself. Missing information is identified instead of invented. Cancel stops the request; errors and incomplete responses do not save an answer file.
 
