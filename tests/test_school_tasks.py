@@ -24,6 +24,21 @@ MONTH_START = NOW.replace(day=1, hour=0)
 
 
 class DynamicGradeTests(unittest.TestCase):
+    def test_category_history_keeps_latest_daily_observation_per_term_and_category(self):
+        def sample(term, minute, score):
+            return {"semester_id": term, "checked_at": (NOW + timedelta(minutes=minute)).isoformat(),
+                    "courses": [{"id": "a", "categories": [{"name": "Exam", "score": score,
+                                 "children": [{"name": "Final", "score": 0}]}]}]}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            early, late = sample("t", 0, 60), sample("t", 10, 72)
+            school_grades.retain_category_history(root, early, late)
+            school_grades.retain_category_history(root, late, early)
+            school_grades.retain_category_history(root, sample("t", 1440, None), sample("next", 1440, 95))
+            history = school_grades.category_history(root, "t")
+            self.assertEqual([x["score"] for x in history], [72, 0, 0])
+            self.assertEqual(len(school_grades.category_history(root, "next")), 2)
+
     def test_school_ranges_and_grade_categories(self):
         client = MagicMock()
         prefix = school_grades.API
@@ -95,6 +110,30 @@ class FakeClient:
 
 
 class SyncTests(unittest.TestCase):
+    def test_ungraded_excludes_exempt_graded_hidden_scores_and_other_terms(self):
+        item = dict(subjectName="Lab", name="Task", scoreType=1, totalScore="12",
+                    learningTaskState=3, score=7, beginTime="2026-10-02")
+        variants = [{}, {"learningTaskState": 2}, {"learningTaskState": 5},
+                    {"isSynchroToMobiled": True}, {"learningTaskState": 4},
+                    {"isExempt": True}, {"finishState": "6"}, {"totalScore": 0},
+                    {"scoreType": 0}, {"beginTime": "2026-08-10"}]
+        client = FakeClient([{**item, **change, "id": str(i)} for i, change in enumerate(variants)])
+        result = desktop_bridge.semester_grades(client, NOW)
+        self.assertEqual([r["id"] for r in result["ungraded"]], ["0", "1", "2"])
+        self.assertTrue(all("score" not in r and r["maximum"] == 12 for r in result["ungraded"]))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(client, "get", return_value={"evaProjects": [{"name": "Project"}]}):
+                desktop_bridge.attach_projects(client, root, result)
+            self.assertEqual(result["ungraded"][0]["project"], "Project")
+            app.save_json(root / desktop_bridge.GRADE_FILE, result)
+            task = {"subject": "Lab", "title": "Task", "grade": {"score": "0", "total": "12"}}
+            state = {"semester_id": "s1", "tasks": {"0": {"task": task,
+                     "last_seen": (NOW + timedelta(minutes=1)).isoformat()}}}
+            book = desktop_bridge.grade_snapshot(root, state, {})
+            self.assertEqual([row["id"] for row in book["ungraded"]], ["1", "2"])
+            self.assertIn("0", [row["id"] for row in book["records"]])
+
     def test_semester_grades_read_published_list_rows_only(self):
         grade = {"isSynchroToMobiled": True, "scoreType": 1, "score": 0, "totalScore": 50}
         client = FakeClient([
@@ -268,6 +307,7 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(len(list((root / "data/report-days").glob("*.json"))), 1)
             task = desktop_bridge.snapshot(root)["tasks"][0]
             self.assertEqual(task["grade"], "0 / 10")
+            self.assertEqual(task["status"], "已批改")
             self.assertEqual(task["submission_bucket"], "submitted")
             self.assertFalse(task["pending"])
 
@@ -483,7 +523,10 @@ class SyncTests(unittest.TestCase):
             self.assertIn('href="https://example.com/work.pdf?a=1&amp;b=2"', (root / "reports/latest.html").read_text())
             client.rows[0]["syncTime"] = "2026-11-11T12:01:00"
             client.detail["publishTime"] = "2026-09-30T23:50:00"
-            self.assertEqual(app.sync(client, root, NOW)["tasks"], 0)
+            self.assertEqual(app.sync(client, root, NOW)["tasks"], 1)
+            cards = desktop_bridge.snapshot(root)["tasks"]
+            self.assertEqual({card["id"] for card in cards}, {"old", "task/1"})
+            self.assertTrue(next(card for card in cards if card["id"] == "old")["indexed_only"])
 
     def test_previous_month_is_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -741,6 +784,26 @@ class AccountIsolationTests(unittest.TestCase):
 
 
 class SubmitTests(unittest.TestCase):
+    def test_graded_work_cannot_be_uploaded_or_resubmitted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "answer.pdf"
+            path.write_bytes(b"answer")
+            for detail in ({"learningTaskState": "4"},
+                           {"isSynchroToMobiled": True, "scoreType": 1, "score": 0},
+                           {"isSynchroToMobiled": True, "scoreType": 2, "levelString": "A"}):
+                client = MagicMock()
+                client.get.return_value = detail
+                with self.assertRaisesRegex(school_submit.SubmitError, "已评分"):
+                    school_submit.submit(client, "1", [path])
+                client.upload.assert_not_called()
+                client._json_request.assert_not_called()
+            client = MagicMock()
+            client.get.side_effect = [{"learningTaskState": 3}, {"learningTaskState": 4}]
+            with self.assertRaisesRegex(school_submit.SubmitError, "已评分"):
+                school_submit.submit(client, "1", [path])
+            client.upload.assert_called_once()
+            client._json_request.assert_not_called()
+
     def test_submit_requires_files_and_task(self):
         with self.assertRaises(school_submit.SubmitError):
             school_submit.check("", ["a.txt"])
@@ -754,6 +817,7 @@ class SubmitTests(unittest.TestCase):
             path = Path(folder) / "answer.pdf"
             path.write_bytes(b"%PDF-1.4 test")
             client = MagicMock()
+            client.get.return_value = {"learningTaskState": 3, "isSynchroToMobiled": False}
             client._json_request.return_value = {"state": 0, "data": True}
             with patch.object(school_submit.school, "unwrap", side_effect=lambda value: value.get("data")):
                 school_submit.submit(client, "1000001", [path], "done")

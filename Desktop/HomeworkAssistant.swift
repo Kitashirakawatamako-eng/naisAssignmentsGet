@@ -306,8 +306,7 @@ final class HomeworkAssistant: NSObject, ObservableObject, UNUserNotificationCen
     func setExtraRequirements(_ text: String, for id: String?) {
         guard let id else { return }
         var all = extraRequirements
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        all[id] = trimmed.isEmpty ? nil : text
+        all[id] = text.isEmpty ? nil : text
         extraRequirements = all
     }
 
@@ -501,11 +500,6 @@ struct HomeworkAIPanel: View {
     @AppStorage("interfaceLanguage") private var language = "zh-Hans"
     @State private var files: [URL] = []
     var selected: Assignment? { store.snapshot.tasks.first { $0.id == assistant.selectedID } }
-    private var extraBinding: Binding<String> {
-        Binding(get: { assistant.extraRequirements(for: selected?.id) },
-                set: { assistant.setExtraRequirements($0, for: selected?.id) })
-    }
-    private var extraText: String { extraBinding.wrappedValue }
     private var modelName: String {
         let saved = (UserDefaults.standard.string(forKey: "aiModel") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return HomeworkAIProvider.current == .gemini || saved.isEmpty ? HomeworkAIProvider.current.defaultModel : saved
@@ -573,24 +567,13 @@ struct HomeworkAIPanel: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Extra requirements").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        ZStack(alignment: .topLeading) {
-                            if extraText.isEmpty {
-                                Text("For example: answers only, max three lines each, explain in Chinese.")
-                                    .font(.callout).foregroundStyle(.secondary)
-                                    .padding(.horizontal, 5).padding(.vertical, 6)
-                                    .allowsHitTesting(false)
-                            }
-                            TextEditor(text: extraBinding)
-                                .font(.callout)
-                                .scrollContentBackground(.hidden)
-                                .padding(2)
-                                .frame(height: 52)
+                        RequirementsEditor(initial: assistant.extraRequirements(for: task.id)) { text in
+                            assistant.setExtraRequirements(text, for: task.id)
                         }
-                        .background(panel, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.2)))
+                        .id(task.id)
                     }
                     HStack(spacing: 10) {
-                        Button("Generate") { assistant.generate(task, files: files, language: language == "en" ? "English" : "Chinese", extra: extraText) }
+                        Button("Generate") { assistant.generate(task, files: files, language: language == "en" ? "English" : "Chinese", extra: assistant.extraRequirements(for: task.id)) }
                             .buttonStyle(.borderedProminent)
                             .disabled(assistant.busy || (task.original.isEmpty && files.isEmpty))
                         Text("\(HomeworkAIProvider.current.label) · \(modelName) · \(files.count) file(s)")
@@ -636,5 +619,23 @@ struct HomeworkAIPanel: View {
             assistant.error = nil
             assistant.resultURL = nil
         }
+    }
+}
+
+private struct RequirementsEditor: View {
+    @State private var draft: String
+    let save: (String) -> Void
+
+    init(initial: String, save: @escaping (String) -> Void) {
+        _draft = State(initialValue: initial)
+        self.save = save
+    }
+
+    var body: some View {
+        TextField("For example: answers only, max three lines each, explain in Chinese.",
+                  text: Binding(get: { draft }, set: { draft = $0; save($0) }), axis: .vertical)
+            .textFieldStyle(.roundedBorder)
+            .lineLimit(2...6)
+            .accessibilityLabel("Extra requirements")
     }
 }

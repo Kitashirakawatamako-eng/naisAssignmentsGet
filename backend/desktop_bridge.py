@@ -7,10 +7,10 @@ import time
 
 import school_tasks as school
 from school_submit import submit as submit_task
-from school_grades import DYNAMIC_FILE, DYNAMIC_STATUS_FILE, add_count_estimates, course_categories, read_dump, semester_summary
+from school_grades import DYNAMIC_FILE, DYNAMIC_STATUS_FILE, add_count_estimates, category_history, retain_category_history, course_categories, read_dump, semester_summary
 from school_timetable import REFRESH_SECONDS, TIMETABLE_FILE, load_timetable, read_timetable, week_start
 from task_report import SUBJECT_NAMES, display_status, pending, submission_bucket, task_summary
-from task_records import flag, number, published_grade
+from task_records import flag, number, pending_maximum, project_name, published_grade
 
 GRADE_FILE = "data/semester-grades.json"
 GRADE_STATUS_FILE = "data/semester-grades-status.json"
@@ -19,8 +19,10 @@ GRADE_STATUS_FILE = "data/semester-grades-status.json"
 def grade_label(grade):
     if not grade:
         return None
-    if "level" in grade:
+    if grade.get("level"):
         return grade["level"]
+    if grade.get("score") is None:
+        return None
     return f"{grade['score']} / {grade['total']}" if grade.get("total") else f"{grade['score']} 分"
 
 
@@ -38,29 +40,63 @@ def grade_semester(client, now):
     return semester, start, end
 
 
-def semester_grades(client, now):
+def semester_grades(client, now, root=None):
     semester, start, end = grade_semester(client, now)
     rows = school.collect_term_rows(client, semester, start.date().isoformat(), end.date().isoformat())
-    return normalize_term_grades(rows, semester, start, end, now)
+    grades = normalize_term_grades(rows, semester, start, end, now)
+    if root is not None and grades["ungraded"]:
+        attach_projects(client, root, grades)
+    return grades
+
+
+def attach_projects(client, root, grades):
+    # Task type and grade category can differ. Prefer the teacher's assignment.
+    try:
+        old = school.load_json(root / GRADE_FILE, {})
+    except (OSError, ValueError):
+        old = {}
+    previous = old.get("ungraded") if isinstance(old, dict) and old.get("semester_id") == grades["semester_id"] else None
+    known = {item.get("id"): item.get("project") for item in previous if isinstance(item, dict)
+             and isinstance(item.get("project"), str)} if isinstance(previous, list) else {}
+    budget = 30
+    for item in grades["ungraded"]:
+        ident = item["id"]
+        try:
+            raw = school.load_json(root / "data/tasks" / school.fingerprint(ident)[:24] / "source.json", {})
+            detail = raw.get("detail") if isinstance(raw, dict) else None
+            name = project_name(detail) if isinstance(detail, dict) and detail else known.get(ident)
+            if not name and not detail and budget:
+                budget -= 1
+                detail = client.get("/api/LearningTask/GetDetail", learningTaskId=ident)
+                name = project_name(detail) if isinstance(detail, dict) else None
+            if name:
+                item["project"] = name
+        except (school.LoginRequired, school.RateLimited):
+            raise
+        except (OSError, ValueError, school.SyncError):
+            budget = 0
 
 
 def normalize_term_grades(rows, semester, start, end, now):
-    records = []
+    records, ungraded = [], []
     for row in rows:
-        if not flag(row.get("isSynchroToMobiled")):
-            continue
-        grade = published_grade(row, {}) or {}
         course = row.get("subjectName") or row.get("subjectEName") or "未标明科目"
         day = school.due_date(row.get("beginTime"))
         if day and not start.date() <= day.date() <= end.date():
             continue
-        records.append({"id": str(row["id"]), "course": course, "title": row.get("name") or "未命名任务",
-                        "day": day.date().isoformat() if day else None,
-                        "category": row.get("typeName") or row.get("typeEName") or "",
+        item = {"id": str(row["id"]), "course": course, "title": row.get("name") or "未命名任务",
+                "category": row.get("typeName") or row.get("typeEName") or ""}
+        if not flag(row.get("isSynchroToMobiled")):
+            maximum = pending_maximum(row, {})
+            if maximum:
+                ungraded.append(dict(item, maximum=maximum))
+            continue
+        grade = published_grade(row, {}) or {}
+        records.append({**item, "day": day.date().isoformat() if day else None,
                         "exempt": flag(row.get("isExempt")) or row.get("finishState") in (6, "6"), **grade})
     return {"semester_id": str(semester["id"]), "start_day": start.date().isoformat(),
             "end_day": end.date().isoformat(), "checked_at": now.isoformat(), "records": records,
-            "source_published_count": len(records)}
+            "source_published_count": len(records), "ungraded": ungraded}
 
 
 def import_grade_dump(root, folder):
@@ -77,6 +113,8 @@ def import_grade_dump(root, folder):
         except ValueError:
             old = {}
         previous = school.due_date(old.get("checked_at")) if isinstance(old, dict) else None
+        if path == DYNAMIC_FILE:
+            retain_category_history(root, old, data)
         if previous is None or previous <= captured:
             school.save_json(root / path, data)
             updated += 1
@@ -111,6 +149,11 @@ def grade_snapshot(root, state, subjects):
     upper = imported.get("end_day") or state.get("semester_end")
     imported_at = school.due_date(imported.get("checked_at"))
     cached = {record["id"]: record for record in history}
+    pending_rows = imported.get("ungraded")
+    remaining = {r["id"]: r for r in pending_rows if isinstance(r, dict)
+                 and all(isinstance(r.get(k), str) for k in ("id", "course", "category", "title"))
+                 and type(r.get("maximum")) in (int, float) and 0 < r["maximum"] <= 1_000_000
+                 } if isinstance(pending_rows, list) else {}
     for ident, entry in (state.get("tasks", {}) if merge_local else {}).items():
         task = entry.get("task") or {}
         day = school.due_date(task.get("published")) or school.due_date(task.get("started"))
@@ -119,8 +162,16 @@ def grade_snapshot(root, state, subjects):
             continue
         grade = task.get("grade")
         last_seen = school.due_date(entry.get("last_seen") or entry.get("first_seen"))
-        if ident in cached and imported_at and (not last_seen or last_seen < imported_at):
+        if imported_at and (not last_seen or last_seen < imported_at) and (
+                ident in cached or isinstance(pending_rows, list)):
             continue
+        if not local_at or last_seen == local_at:
+            previous = remaining.pop(ident, {})
+            maximum = task.get("pending_maximum")
+            if not grade and maximum and task.get("status") != "免交" and str(task.get("submission_state")) != "4":
+                remaining[ident] = {"id": ident, "course": task["subject"], "title": task["title"],
+                                    "category": task.get("task_type") or "", "maximum": maximum,
+                                    "project": task.get("project") or previous.get("project")}
         if not grade:
             cached.pop(ident, None)
             continue
@@ -145,6 +196,7 @@ def grade_snapshot(root, state, subjects):
         dynamic = {}
     if dynamic and imported.get("semester_id") == dynamic.get("semester_id"):
         add_count_estimates(dynamic, history)
+    observations = category_history(root, semester_id or dynamic.get("semester_id"), (dynamic,))
     if dynamic:
         dynamic["checked_at"] = snapshot_date(dynamic.get("checked_at"))
     school_gpa = number(dynamic.get("gpa")) if dynamic.get("gpa") is not None else imported.get("school_gpa")
@@ -152,9 +204,11 @@ def grade_snapshot(root, state, subjects):
             "school_gpa": school_gpa, "school_scores": imported.get("school_scores", []),
             "start_day": lower, "end_day": upper, "checked_at": snapshot_date(imported.get("checked_at")),
             "last_attempt_at": snapshot_date(status.get("attempted_at")), "sync_issue": status.get("error"),
-            "dynamic": dynamic or None,
+            "dynamic": dynamic or None, "category_history": observations,
             "dynamic_issue": dynamic_status.get("error") if isinstance(dynamic_status, dict) else None,
             "source_published_count": imported.get("source_published_count"),
+            "ungraded": [r for key, r in remaining.items() if key not in cached],
+            "full_task_snapshot": isinstance(pending_rows, list),
             "records": sorted(records, key=lambda x: (x.get("day") or "", x["id"]), reverse=True)}
 
 
@@ -168,24 +222,41 @@ def snapshot(root, model_dir=None):
     state = archive.get("tasks", {})
     model_dir = model_dir or school.translation_model(root)
     subjects = ({value: key for key, value in SUBJECT_NAMES.items()} if model_dir.name == "zh-en" else SUBJECT_NAMES)
+    index = school.load_json(root / "data/semester-task-index.json", {})
+    historical = {item["id"]: item for item in index.get("tasks", [])} if (
+        index.get("semester_id") == str(archive.get("semester_id"))) else {}
+    book = grade_snapshot(root, archive, subjects)
+    grades = {}
+    if book.get("semester_id") in (None, str(archive.get("semester_id"))):
+        grades = {record["id"]: grade_label(record) for record in book["records"] if not record["exempt"]}
+    english_names = {item["name"]: item["english_name"] for item in (book.get("dynamic") or {}).get("courses", [])}
     cards = []
-    for ident, task in (daily | current).items():
+    for ident, task in (historical | daily | current).items():
         course = task["subject"]
-        title, brief, actions, submission, translated = task_summary(
-            task, notes.get(ident, {}), model_dir
-        )
+        indexed_only = ident in historical and ident not in daily and ident not in current
+        english = task.get("course_english") or english_names.get(course)
+        if indexed_only:
+            title, brief, actions, submission, translated = task["title"], task["title"], [], None, False
+        else:
+            title, brief, actions, submission, translated = task_summary(task, notes.get(ident, {}), model_dir)
         assigned = school.due_date(task.get("published")) or school.due_date(task.get("started"))
         if not assigned:
             assigned = school.due_date(state.get(ident, {}).get("first_seen"))
         due = school.due_date(task.get("due"))
+        grade = grades.get(ident) or grade_label(task.get("grade"))
+        graded = grade is not None or (
+            str(task.get("submission_state")) == "4" and task.get("status") != "免交")
         cards.append({
-            "id": ident, "course": course, "subject": subjects.get(course, course),
+            "id": ident, "course": course, "course_english": english, "indexed_only": indexed_only,
+            "subject": english if model_dir.name == "zh-en" and english and not course.isascii() else subjects.get(course, course),
             "title": title, "brief": brief, "actions": actions, "submission": submission or None,
             "translated": translated, "original_title": task["title"], "original": task.get("content") or "",
             "detail_pending": bool(task.get("detail_pending")),
-            "kind": task.get("kind", "uncertain"), "status": display_status(task, ident in current),
-            "submission_bucket": submission_bucket(task), "pending": ident in current and pending(task),
-            "grade": grade_label(task.get("grade")),
+            "kind": task.get("kind", "uncertain"),
+            "status": "已批改" if graded else display_status(task, ident in current),
+            "submission_bucket": submission_bucket(task),
+            "pending": not graded and ident in current and pending(task),
+            "grade": grade,
             "assigned_day": assigned.date().isoformat() if assigned else None,
             "due": due.isoformat(timespec="seconds") if due else None,
             "attachments": task["attachments"],
@@ -207,7 +278,7 @@ def snapshot(root, model_dir=None):
         "retry_at": status.get("retry_at"),
         "requires_login": bool(status.get("requires_login")),
         "timetable": timetable,
-        "grade_book": grade_snapshot(root, archive, subjects),
+        "grade_book": book,
     }
 
 
@@ -257,7 +328,7 @@ class DesktopBackend:
 
     def update_snapshot(self):
         paths = ("reports/latest.json", "data/status.json", "data/state.json",
-                 "data/任务中文备注.json", ".private/session.json", ".private/auto-login.json", TIMETABLE_FILE,
+                 "data/任务中文备注.json", "data/semester-task-index.json", "data/category-history", ".private/session.json", ".private/auto-login.json", TIMETABLE_FILE,
                  GRADE_FILE, GRADE_STATUS_FILE, DYNAMIC_FILE, DYNAMIC_STATUS_FILE)
         stamp = [self.model_dir]
         for name in paths:
@@ -289,7 +360,7 @@ class DesktopBackend:
             semester, _, _ = grade_semester(client, now)
             ident = semester["id"]
             data = semester_summary(client, ident, now)
-            school.save_json(self.root / DYNAMIC_FILE, data)
+            previous = school.load_json(self.root / DYNAMIC_FILE, {})
             try:
                 for course in data["courses"]:
                     try:
@@ -301,6 +372,7 @@ class DesktopBackend:
                     except (school.SyncError, ValueError, TypeError, KeyError):
                         continue
             finally:
+                retain_category_history(self.root, previous, data)
                 school.save_json(self.root / DYNAMIC_FILE, data)
             if any("categories" not in course for course in data["courses"]):
                 return "校宝部分课程的评估项目暂不可用。"
@@ -420,7 +492,7 @@ class DesktopBackend:
                 try:
                     with school.lock(self.root, "grades"):
                         self.synchronize_dynamic_grades(now)
-                        grades = school.check_with_login(lambda client: semester_grades(client, now))
+                        grades = school.check_with_login(lambda client: semester_grades(client, now, self.root))
                         school.save_json(self.root / GRADE_FILE, grades)
                 except school.RateLimited as exc:
                     self.wait_for_server(exc)
@@ -441,9 +513,15 @@ class DesktopBackend:
                 for name in request.get("files") or []:
                     path = os.path.realpath(name if os.path.isabs(name) else os.path.join(root_path, name))
                     if not path.startswith(root_path + os.sep):
-                        raise school.SyncError("只能提交本机暂存目录里的文件。")
+                        raise school.SyncError("只能提交暂存目录里的文件。")
                     staged.append(path)
                 with school.lock(self.root, "submit"):
+                    tasks = snapshot(self.root, self.model_dir)["tasks"]
+                    target = next((task for task in tasks if task["id"] == request.get("task")), None)
+                    if target is None:
+                        raise school.SyncError("未找到这项作业，请先同步。")
+                    if target["status"] == "已批改":
+                        raise school.SyncError("这项作业已评分，无法再次提交。")
                     school.check_with_login(lambda client: submit_task(
                         client, request.get("task"), staged, request.get("remark") or ""))
                 try:

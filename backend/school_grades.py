@@ -193,3 +193,44 @@ def read_dump(folder):
             course["categories"] = normalize_categories(read(name), course)
     dynamic["from_dump"] = True
     return semester, captured, dynamic, read("LearningTask_GetList.json")
+
+
+def category_observations(dynamic):
+    """A day is a Beijing calendar day. A partial fetch contributes only observed numeric scores."""
+    stamp = school.due_date(dynamic.get("checked_at"))
+    if not stamp:
+        return
+    def visit(parts, path):
+        for part in parts:
+            category = (*path, part["name"] or part.get("english_name") or "—")
+            score = number(part.get("score"))
+            if score is not None:
+                yield {"course_id": course["id"], "category": list(category), "score": score,
+                       "day": stamp.astimezone(school.TZ).date().isoformat(), "observed_at": stamp.isoformat()}
+            yield from visit(part.get("children") or [], category)
+    for course in dynamic.get("courses", []):
+        yield from visit(course.get("categories") or [], ())
+
+
+def category_history(root, semester, snapshots=(), *, save=False):
+    # Keep term IDs out of filesystem paths. Files are already scoped to the active school account.
+    path = root / "data/category-history" / (school.fingerprint(str(semester))[:24] + ".json")
+    existing = school.load_json(path, [])
+    key = lambda item: (item["day"], item["course_id"], tuple(item["category"]))
+    points = {key(item): item for item in existing}
+    for snapshot in snapshots:
+        if str(snapshot.get("semester_id")) != str(semester):
+            continue
+        for item in category_observations(snapshot):
+            previous = points.get(key(item))
+            if previous is None or school.due_date(previous["observed_at"]) <= school.due_date(item["observed_at"]):
+                points[key(item)] = item
+    result = [points[k] for k in sorted(points)]
+    if save and existing != result:
+        school.save_json(path, result)
+    return result
+
+
+def retain_category_history(root, previous, current):
+    for term in {s.get("semester_id") for s in (previous, current)} - {None}:
+        category_history(root, term, (previous, current), save=True)

@@ -25,7 +25,7 @@ enum TaskType: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .homework: task.kind == "assignment" || task.kind == "confirm"
         case .pending: task.pending
-        case .grades: task.grade != nil
+        case .grades: task.isGraded
         case .records: task.kind == "record"
         case .uncertain: task.kind == "uncertain"
         }
@@ -46,7 +46,18 @@ enum AssignmentQuickFilter: String, CaseIterable, Codable, Identifiable {
 }
 
 enum CompletionFilter: String, Codable, CaseIterable {
-    case all = "All", unfinished = "Unfinished", finished = "Finished"
+    case all = "All", unfinished = "Unfinished", finished = "Finished", local = "Done locally"
+
+    var label: String { self == .local ? "Marked complete" : rawValue }
+
+    func includes(_ task: Assignment) -> Bool {
+        switch self {
+        case .all: true
+        case .unfinished: task.pending
+        case .finished: !task.pending
+        case .local: task.localCompletion == true
+        }
+    }
 }
 
 struct AssignmentFilters: Codable, Equatable {
@@ -82,6 +93,14 @@ struct AssignmentFilters: Codable, Equatable {
         search = try values.decodeIfPresent(String.self, forKey: .search) ?? ""
     }
 
+    var semesterSearch: Self {
+        var result = Self()
+        result.range = .all
+        result.types = []
+        result.search = search
+        return result
+    }
+
     var activeCount: Int {
         (types == [.homework] ? 0 : max(types.count, 1)) + courses.count + submissions.count + quickFilters.count + (completion == .all ? 0 : 1)
     }
@@ -96,7 +115,7 @@ struct AssignmentFilters: Codable, Equatable {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let dueFilters = quickFilters.intersection([.overdue, .dueToday])
         return tasks.filter { task in
-            (completion == .all || task.pending == (completion == .unfinished))
+            completion.includes(task)
                 && effectiveRange.contains(task.assignedDay, relativeTo: now)
                 && (types.isEmpty || types.contains { $0.includes(task) })
                 && (courses.isEmpty || courses.contains(task.course))
@@ -124,6 +143,10 @@ struct AssignmentFilters: Codable, Equatable {
     }
 }
 
+enum DeadlinePriority: String, CaseIterable {
+    case overdue = "Overdue", today = "Due Today", soon = "Within 72 hours", later = "Later"
+}
+
 struct Assignment: Decodable, Identifiable {
     let id, course, subject, title, brief: String
     let kind, status, submissionBucket, originalTitle, original, taskType: String
@@ -131,28 +154,49 @@ struct Assignment: Decodable, Identifiable {
     let actions: [String]
     let attachments: [Attachment]
     var pending: Bool
+    var localCompletion: Bool? = nil
+    var courseEnglish: String? = nil
+    var indexedOnly: Bool? = nil
     let translated, detailPending: Bool
 
+    var isGraded: Bool { grade != nil || status == "已批改" }
+
+    func resolvingCompletion(_ override: Bool?) -> Self {
+        var task = self
+        task.localCompletion = isGraded ? nil : override
+        if isGraded { task.pending = false }
+        else if let override { task.pending = !override }
+        return task
+    }
+
     var statusLabel: String {
-        ["免交": "Exempt", "仅记录": "Record Only", "待确认": "Needs Review",
+        if isGraded { return "Graded" }
+        return ["免交": "Exempt", "仅记录": "Record Only", "待确认": "Needs Review",
          "待确认完成": "Confirm Completion", "未提交（已关闭）": "Not Submitted (Closed)",
-         "未提交": "Not Submitted", "已批改": "Graded", "批改中": "Being Graded",
+         "未提交": "Not Submitted", "批改中": "Being Graded",
          "延迟完成": "Submitted Late", "抄袭": "Flagged for Plagiarism", "已提交": "Submitted",
          "提交已关闭": "Submission Closed", "已归档": "Archived", "按时完成": "Completed On Time",
          "未完成": "Incomplete", "待提交": "Not Submitted", "状态未知": "Status Unknown"][status] ?? status
     }
 
     var searchable: String {
-        [brief, title, originalTitle, original, subject, course, taskType,
+        [brief, title, originalTitle, original, subject, course, courseEnglish ?? "", taskType,
          attachments.map(\.name).joined(separator: " ")].joined(separator: "\n")
     }
 
+    func deadlinePriority(at now: Date) -> DeadlinePriority? {
+        guard !isGraded, pending, kind != "record", let deadline = Beijing.parse(due) else { return nil }
+        if deadline < now { return .overdue }
+        if Beijing.calendar.isDate(deadline, inSameDayAs: now) { return .today }
+        return deadline.timeIntervalSince(now) <= 72 * 3600 ? .soon : .later
+    }
+
     func overdue(at now: Date) -> Bool {
-        pending && (Beijing.parse(due) ?? .distantFuture) < now
+        !isGraded && pending && (Beijing.parse(due) ?? .distantFuture) < now
     }
 
     func dueToday(at now: Date) -> Bool {
-        Beijing.parse(due).map { Beijing.calendar.isDate($0, inSameDayAs: now) } == true
+        !isGraded && Beijing.parse(due).map { Beijing.calendar.isDate($0, inSameDayAs: now) } == true
     }
 }
 
@@ -204,6 +248,41 @@ struct TaskDay: Identifiable {
     static func groups(_ sortedTasks: [Assignment]) -> [TaskDay] {
         let grouped = Dictionary(grouping: sortedTasks) { $0.assignedDay ?? "" }
         return grouped.keys.sorted(by: >).map { TaskDay(id: $0, tasks: grouped[$0] ?? []) }
+    }
+}
+
+enum SidebarSort: String, CaseIterable {
+    case urgency = "By urgency", assigned = "By assigned date", deadline = "By deadline"
+
+    func sections(rows: [Assignment], pins: [Assignment], now: Date) -> [TaskDay] {
+        let pinnedIDs = Set(pins.map(\.id))
+        let others = rows.filter { !pinnedIDs.contains($0.id) }
+        let first = pins.isEmpty ? [] : [TaskDay(id: "Pinned", tasks: pins)]
+        switch self {
+        case .assigned: return first + TaskDay.groups(others)
+        case .deadline: return first + TaskDay.deadlineGroups(others)
+        case .urgency: return first + urgencySections(others, now: now)
+        }
+    }
+
+    private func urgencySections(_ tasks: [Assignment], now: Date) -> [TaskDay] {
+        let groups = Dictionary(grouping: tasks) { task in
+            if task.localCompletion == true { return "Marked complete" }
+            guard task.pending, task.kind != "record" else { return "Other assignments" }
+            return task.deadlinePriority(at: now)?.rawValue ?? "No due date"
+        }
+        let deadlines = DeadlinePriority.allCases.map(\.rawValue)
+        return (deadlines + ["No due date", "Other assignments", "Marked complete"]).compactMap { key in
+            guard var items = groups[key] else { return nil }
+            if deadlines.contains(key) {
+                items.sort { left, right in
+                    let a = Beijing.parse(left.due) ?? .distantFuture
+                    let b = Beijing.parse(right.due) ?? .distantFuture
+                    return a == b ? left.id < right.id : a < b
+                }
+            }
+            return TaskDay(id: key, tasks: items)
+        }
     }
 }
 
