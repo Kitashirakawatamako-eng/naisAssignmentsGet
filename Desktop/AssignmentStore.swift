@@ -9,6 +9,29 @@ private struct BackendEvent: Decodable {
     let operation: String?
     let error: String?
     let requiresLogin: Bool?
+    let stage: String?
+}
+
+enum GradeSyncPhase {
+    case idle, queued, summary, records, projects
+
+    mutating func request(busy: Bool) -> Bool {
+        guard self == .idle else { return false }
+        self = busy ? .queued : .summary
+        return !busy
+    }
+
+    // A poll may finish as an assignment or timetable sync. Consume the queued
+    // request regardless of which operation the backend reports.
+    mutating func finish(operation: String?, requiresLogin: Bool) -> Bool {
+        if operation == "grades" {
+            self = .idle
+        } else if self == .queued {
+            self = .idle
+            return !requiresLogin
+        }
+        return false
+    }
 }
 
 @MainActor
@@ -85,6 +108,7 @@ final class AssignmentStore: ObservableObject {
     @Published private(set) var timetableIssue: String?
     @Published private(set) var timetableNeedsLogin = false
     @Published private(set) var gradeIssue: String?
+    @Published private(set) var gradePhase: GradeSyncPhase = .idle
     @Published private(set) var importedGrades: GradeImportStorage
     @Published private(set) var attachmentFolder = AttachmentLibrary.defaultFolder
     @Published private(set) var attachmentIssue: String?
@@ -304,13 +328,20 @@ final class AssignmentStore: ObservableObject {
     }
 
     func syncSemesterGrades() {
-        guard !requesting else { return }
+        guard gradePhase == .idle else { return }
         if needsSetup { settingsOpen = true; return }
+        gradeIssue = nil
+        guard gradePhase.request(busy: requesting) else { return }
         do {
             if process == nil { try connect() }
-            gradeIssue = nil
-            if !send(["action": "grades"]) { gradeIssue = "The grade sync service stopped. Try again." }
-        } catch { gradeIssue = error.localizedDescription }
+            if !send(["action": "grades"]) {
+                gradePhase = .idle
+                gradeIssue = "The grade sync service stopped. Try again."
+            }
+        } catch {
+            gradePhase = .idle
+            gradeIssue = error.localizedDescription
+        }
     }
 
     func importGradeDump(_ folder: URL) {
@@ -866,9 +897,10 @@ final class AssignmentStore: ObservableObject {
         if requestedAction == "configure" || requestedAction == "verify" {
             settingsIssue = "The sync service stopped. Try verifying again."
         }
-        if requestedAction == "grades" || requestedAction == "import-grade-dump" {
+        if gradePhase != .idle || requestedAction == "import-grade-dump" {
             gradeIssue = "The grade sync service stopped. Try again."
         }
+        gradePhase = .idle
         requestedAction = nil
         reconnectAt = Date().addingTimeInterval(15)
         stopBackend()
@@ -902,6 +934,13 @@ final class AssignmentStore: ObservableObject {
             updateAttachmentLibrary()
         case "working":
             working = event.operation
+        case "grade-progress":
+            guard requestedAction == "grades" else { return }
+            switch event.stage {
+            case "records": gradePhase = .records
+            case "projects": gradePhase = .projects
+            default: break
+            }
         case "finished":
             requesting = false
             requestedAction = nil
@@ -937,6 +976,13 @@ final class AssignmentStore: ObservableObject {
                 timetableNeedsLogin = event.requiresLogin == true
                 timetableAfterRequest = false
             }
+            let wasQueued = gradePhase == .queued
+            let startGrades = gradePhase.finish(operation: event.operation, requiresLogin: event.requiresLogin == true)
+            if wasQueued && event.requiresLogin == true { gradeIssue = event.error }
+            if startGrades {
+                syncSemesterGrades()
+            }
+            if requesting { return }
             if timetableAfterRequest {
                 timetableAfterRequest = false
                 refreshTimetable()

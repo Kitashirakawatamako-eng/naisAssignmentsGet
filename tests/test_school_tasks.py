@@ -110,6 +110,30 @@ class FakeClient:
 
 
 class SyncTests(unittest.TestCase):
+    def test_grades_progress_reports_task_list_and_category_matching(self):
+        client = FakeClient([dict(id="a", scoreType=1, totalScore=10, learningTaskState=3)])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app, "ROOT", Path(tmp)), \
+                patch.object(app, "AttachmentWorker"), patch.object(desktop_bridge, "emit") as events, \
+                patch.object(desktop_bridge, "attach_projects"), \
+                patch.object(app, "check_with_login", side_effect=lambda read: read(client)), \
+                patch.object(desktop_bridge, "datetime") as clock:
+            clock.now.return_value = NOW
+            desktop_bridge.DesktopBackend().handle({"action": "grades"})
+            self.assertEqual([call.kwargs["stage"] for call in events.call_args_list
+                              if call.args[0] == "grade-progress"], ["records", "projects"])
+            self.assertEqual(events.call_args_list[-1].args[0], "finished")
+            self.assertIsNone(events.call_args_list[-1].kwargs["error"])
+
+    def test_slow_automatic_refresh_leaves_time_for_manual_actions(self):
+        with patch.object(app, "AttachmentWorker"), patch.object(desktop_bridge, "emit"):
+            service = desktop_bridge.DesktopBackend()
+            with patch.object(service.session, "run"), patch.object(app.time, "monotonic", side_effect=[100, 170]):
+                service.synchronize(NOW, manual=False)
+            self.assertEqual(service.next_check, 182)
+            with patch.object(service.session, "run"), patch.object(app.time, "monotonic", side_effect=[200, 205]):
+                service.synchronize(NOW, manual=False)
+            self.assertEqual(service.next_check, 260)
+
     def test_ungraded_excludes_exempt_graded_hidden_scores_and_other_terms(self):
         item = dict(subjectName="Lab", name="Task", scoreType=1, totalScore="12",
                     learningTaskState=3, score=7, beginTime="2026-10-02")
@@ -357,6 +381,19 @@ class SyncTests(unittest.TestCase):
         rows[-1]["id"] = "0"
         with self.assertRaises(app.SyncError):
             app.collect_list(FakeClient(rows), MONTH_START)
+
+    def test_large_list_pages_and_portal_size_fallback(self):
+        rows = [{"id": str(i)} for i in range(419)]
+        client = FakeClient(rows)
+        with patch.object(client, "get", wraps=client.get) as requests:
+            self.assertEqual(app.collect_term_rows(client, {"id": "s1"}, "2026-09-01", "2027-01-01"), rows)
+            self.assertEqual(requests.call_count, 7)
+        original = client.get
+        def capped(path, **params):
+            params["pageSize"] = min(12, params["pageSize"])
+            return original(path, **params)
+        with patch.object(client, "get", side_effect=capped):
+            self.assertEqual(app.collect_term_rows(client, {"id": "s1"}, "2026-09-01", "2027-01-01"), rows)
 
     def test_partial_page_is_not_success(self):
         client = FakeClient()

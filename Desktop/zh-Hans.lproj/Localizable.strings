@@ -243,6 +243,11 @@
 
 "Semester grades and goals" = "学期成绩与提分目标";
 "Sync Semester Grades" = "同步学期成绩";
+"Grade sync queued" = "成绩同步已排队";
+"Grades will sync automatically after the current request finishes." = "当前请求完成后会优先同步成绩，无需重复点击。";
+"Reading course grades…" = "正在读取各科成绩…";
+"Reading task scores…" = "正在读取任务分数…";
+"Matching categories…" = "正在匹配计分类别…";
 "Open School Grades" = "打开校宝动态成绩";
 "Import School Grades Dump…" = "导入校宝成绩采集文件…";
 "Import" = "导入";

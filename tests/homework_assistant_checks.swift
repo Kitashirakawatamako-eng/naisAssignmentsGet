@@ -54,6 +54,7 @@ import Foundation
         checkDeadlinesAndTimetable()
         try checkWidgetAndAttachmentLibrary(in: dir)
         checkGradeAnalysis()
+        checkGradeQueue()
         checkGoalPlanner()
         checkRemainingGoal()
         try checkGradeImport(in: dir)
@@ -94,6 +95,23 @@ import Foundation
         let upgraded = try JSONDecoder().decode(GradePreferences.self, from: oldPreferences)
         assert(upgraded.reported == nil && upgraded.scenarios == nil)
         print("Passed: grade CSV, merge preview, zero score, idempotency, local storage, semester boundaries and settings migration.")
+    }
+
+    static func checkGradeQueue() {
+        for operation in ["sync", "poll", "timetable", "submit", "import-grade-dump"] {
+            var phase = GradeSyncPhase.idle
+            assert(!phase.request(busy: true) && phase == .queued)
+            assert(!phase.request(busy: true))
+            assert(phase.finish(operation: operation, requiresLogin: false))
+            assert(phase.request(busy: false) && phase == .summary)
+            assert(!phase.request(busy: true))
+            phase = .records
+            assert(!phase.finish(operation: "grades", requiresLogin: false) && phase == .idle)
+            assert(!phase.finish(operation: "poll", requiresLogin: false))
+        }
+        var blocked = GradeSyncPhase.queued
+        assert(!blocked.finish(operation: "sync", requiresLogin: true) && blocked == .idle)
+        print("Passed: manual grade sync, queue, duplicate suppression and login failure.")
     }
 
     static func checkRemainingGoal() {
