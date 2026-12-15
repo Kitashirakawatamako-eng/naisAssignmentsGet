@@ -96,10 +96,12 @@ struct ThemeMascot: View {
             return true
         }
     }
-    @discardableResult static func apply(_ choice: String, updateFinder: Bool = true) -> Bool {
+    // A Finder custom icon writes to the signed .app, which can make Launch Services
+    // remove its embedded WidgetKit extension during a metadata rescan.
+    @discardableResult static func apply(_ choice: String) -> Bool {
         guard let image = image(choice) else { return false }
         NSApp.applicationIconImage = image
-        return !updateFinder || NSWorkspace.shared.setIcon(image, forFile: Bundle.main.bundlePath, options: [])
+        return true
     }
 }
 
@@ -117,7 +119,7 @@ struct AppearanceSettings: View {
             Text(DeskTheme.current.subtitle).font(.caption).foregroundStyle(.secondary)
             Text("Choosing a theme also selects its matching icon. You can choose another icon below.")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("App icon").font(.subheadline.weight(.medium))
+            Text("Dock icon").font(.subheadline.weight(.medium))
             HStack(spacing: 8) {
                 iconButton("bookOtter", title: "Notebook Otter")
                 iconButton("otter", title: "Pixel Otter")
@@ -127,7 +129,7 @@ struct AppearanceSettings: View {
             if ["otter", "creature"].contains(icon) {
                 Toggle("Icon background", isOn: Binding(get: { backgroundEnabled }, set: { value in
                     backgroundEnabled = value
-                    iconNotice = AppIconChoice.apply(icon) ? "" : "Could not apply the icon to Finder."
+                    iconNotice = AppIconChoice.apply(icon) ? "" : "Could not apply the Dock icon."
                 }))
                 Text("Turn off for a transparent mascot icon.").font(.caption).foregroundStyle(.secondary)
             }
@@ -160,7 +162,7 @@ struct AppearanceSettings: View {
     }
     private func chooseIcon(_ value: String) {
         icon = value
-        iconNotice = AppIconChoice.apply(value) ? "" : "Could not apply the icon to Finder."
+        iconNotice = AppIconChoice.apply(value) ? "" : "Could not apply the Dock icon."
     }
     private func iconButton(_ value: String, title: LocalizedStringKey) -> some View {
         Button { chooseIcon(value) } label: {

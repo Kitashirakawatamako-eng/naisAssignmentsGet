@@ -50,6 +50,7 @@ struct GPAPlanner: View {
     @Binding var goal: GoalSettings
     let editCredits, editScale, editTasks: () -> Void
     let openCourse: (String, Double?) -> Void
+    @State private var predicting = false
 
     private func number(_ value: Double) -> String {
         value.formatted(.number.precision(.fractionLength(2...4)).grouping(.never))
@@ -69,7 +70,62 @@ struct GPAPlanner: View {
         return GoalCourse.total(entries, prior: prior)?.average
     }
 
+    private var guided: Bool { schoolScale && goal.manualMode != true }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                if guided {
+                    Picker("Calculation", selection: $predicting) {
+                        Text("What do I need?").tag(false)
+                        Text("What GPA will I get?").tag(true)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize().controlSize(.large)
+                } else if schoolScale {
+                    Button("Back to tasks and finals") { goal.manualMode = false; predicting = false }
+                }
+                if !guided {
+                    Text("Target GPA").foregroundStyle(.secondary)
+                    TextField("Target GPA", text: $goal.target).labelsHidden().frame(width: 72)
+                        .monospacedDigit().textFieldStyle(.roundedBorder)
+                }
+                Spacer()
+                Picker("GPA period", selection: $goal.cumulative) {
+                    Text("Semester").tag(false)
+                    Text("Cumulative").tag(true)
+                }.labelsHidden().fixedSize()
+                Menu {
+                    Button("Course Credits…", action: editCredits)
+                    if !schoolScale { Button("GPA Scale…", action: editScale) }
+                    if guided { Button("Course forecasts") { goal.manualMode = true } }
+                    Button("Multi-Course Scenario…", action: editTasks)
+                        .disabled(entries.isEmpty || goal.prior == nil)
+                    if guided {
+                        Divider()
+                        Toggle("Protect current tiers", isOn: Binding(get: { goal.protectTiers == true },
+                                                                      set: { goal.protectTiers = $0 }))
+                        Button("Reset assumptions") { goal.remaining = nil; goal.protectTiers = nil }
+                            .disabled(goal.remaining?.isEmpty != false && goal.protectTiers != true)
+                    }
+                } label: { Label("More options", systemImage: "slider.horizontal.3") }.fixedSize()
+            }
+            if goal.cumulative {
+                HStack {
+                    Text("Previous cumulative GPA")
+                    TextField("Previous cumulative GPA", text: $goal.pastAverage).labelsHidden().frame(width: 84)
+                    Text("Previous credits")
+                    TextField("Previous credits", text: $goal.pastCredits).labelsHidden().frame(width: 84)
+                }.textFieldStyle(.roundedBorder)
+            }
+            if guided {
+                RemainingTable(models: models, fullSnapshot: fullSnapshot, goal: $goal, predicting: $predicting)
+            } else {
+                manual
+            }
+        }
+        .padding(18).background(panel, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var manual: some View {
         let preview = projected
         let missing = preview.filter { $0.credits == nil || $0.points == nil }
         let invalid = entries.filter { goal.forecast($0) == nil }
@@ -80,68 +136,36 @@ struct GPAPlanner: View {
                              prior: prior, fewestCourses: goal.fewestCourses == true)
             }
         }
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Picker("GPA period", selection: $goal.cumulative) {
-                    Text("Semester").tag(false)
-                    Text("Cumulative").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                Text("Target GPA").foregroundStyle(.secondary)
-                TextField("Target GPA", text: $goal.target).labelsHidden().frame(width: 72)
-                    .monospacedDigit().textFieldStyle(.roundedBorder)
-                Spacer()
-                if !schoolScale { Button("GPA Scale…", action: editScale) }
-                Button("Course Credits…", action: editCredits)
-                Button("Multi-Course Scenario…", action: editTasks)
-                    .buttonStyle(.borderedProminent).disabled(entries.isEmpty || goal.prior == nil)
+        return VStack(alignment: .leading, spacing: 14) {
+            let complete = missing.isEmpty && invalid.isEmpty && !entries.isEmpty
+            HStack(spacing: 20) {
+                metric("Current GPA", current)
+                metric("Forecast GPA", complete ? estimate?.average : nil, color: jade)
+                metric("Gap to goal", complete ? plan.map { max(0, (goal.targetValue ?? 0) - $0.current) } : nil)
+                metric("Weighted limit", goal.prior.flatMap { GoalCourse.maximum(entries, prior: $0) })
             }
-            if goal.cumulative {
-                HStack {
-                    Text("Previous cumulative GPA")
-                    TextField("Previous cumulative GPA", text: $goal.pastAverage).labelsHidden().frame(width: 84)
-                    Text("Previous credits")
-                    TextField("Previous credits", text: $goal.pastCredits).labelsHidden().frame(width: 84)
-                }.textFieldStyle(.roundedBorder)
-            }
-            if schoolScale {
-                Picker("Calculation", selection: Binding(get: { goal.manualMode == true }, set: { goal.manualMode = $0 })) {
-                    Text("Tasks and finals").tag(false)
-                    Text("Course forecasts").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
-            }
-            if schoolScale && goal.manualMode != true {
-                RemainingTable(models: models, fullSnapshot: fullSnapshot, goal: $goal)
+            if entries.isEmpty {
+                Text("No included GPA courses.").foregroundStyle(.secondary)
+            } else if !missing.isEmpty {
+                Text("Missing grades or invalid credits: \(missing.map(\.name).joined(separator: ", "))").foregroundStyle(.orange)
+            } else if !invalid.isEmpty {
+                Text("Check forecast percentages: \(invalid.map(\.name).joined(separator: ", "))").foregroundStyle(.orange)
+            } else if goal.prior == nil {
+                Text("Enter the previous GPA and positive completed credits on the same scale.").foregroundStyle(.orange)
+            } else if let plan, let target = goal.targetValue {
+                recommendation(plan, target: target)
             } else {
-                let complete = missing.isEmpty && invalid.isEmpty && !entries.isEmpty
-                HStack(spacing: 20) {
-                    metric("Current GPA", current)
-                    metric("Forecast GPA", complete ? estimate?.average : nil, color: jade)
-                    metric("Gap to goal", complete ? plan.map { max(0, (goal.targetValue ?? 0) - $0.current) } : nil)
-                    metric("Weighted limit", goal.prior.flatMap { GoalCourse.maximum(entries, prior: $0) })
-                }
-                if entries.isEmpty {
-                    Text("No included GPA courses.").foregroundStyle(.secondary)
-                } else if !missing.isEmpty {
-                    Text("Missing grades or invalid credits: \(missing.map(\.name).joined(separator: ", "))").foregroundStyle(.orange)
-                } else if !invalid.isEmpty {
-                    Text("Check forecast percentages: \(invalid.map(\.name).joined(separator: ", "))").foregroundStyle(.orange)
-                } else if goal.prior == nil {
-                    Text("Enter the previous GPA and positive completed credits on the same scale.").foregroundStyle(.orange)
-                } else if let plan, let target = goal.targetValue {
-                    recommendation(plan, target: target)
-                } else {
-                    Text("Enter a valid target GPA.").foregroundStyle(.orange)
-                }
-                Divider()
-                HStack {
-                    Text("Course forecasts").font(.headline)
-                    Text("Leave blank to use the current grade.").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Clear forecasts") { goal.forecasts = nil }
-                        .disabled(goal.forecasts?.isEmpty != false)
-                }
-                table
+                Text("Enter a valid target GPA.").foregroundStyle(.orange)
             }
+            Divider()
+            HStack {
+                Text("Course forecasts").font(.headline)
+                Text("Leave blank to use the current grade.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Clear forecasts") { goal.forecasts = nil }
+                    .disabled(goal.forecasts?.isEmpty != false)
+            }
+            table
             if schoolScale {
                 Text("Tier thresholds use the school’s one-decimal rounding. A score near a boundary may stay in the lower tier.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -159,7 +183,6 @@ struct GPAPlanner: View {
             Text("The weighted limit uses each course’s maximum points and credits, regardless of locks or remaining work.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(18).background(panel, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func metric(_ title: LocalizedStringKey, _ value: Double?, color: Color = .primary) -> some View {

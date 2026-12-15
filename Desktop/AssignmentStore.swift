@@ -9,6 +9,29 @@ private struct BackendEvent: Decodable {
     let operation: String?
     let error: String?
     let requiresLogin: Bool?
+    let stage: String?
+}
+
+enum GradeSyncPhase {
+    case idle, queued, summary, records, projects
+
+    mutating func request(busy: Bool) -> Bool {
+        guard self == .idle else { return false }
+        self = busy ? .queued : .summary
+        return !busy
+    }
+
+    // A poll may finish as an assignment or timetable sync. Consume the queued
+    // request regardless of which operation the backend reports.
+    mutating func finish(operation: String?, requiresLogin: Bool) -> Bool {
+        if operation == "grades" {
+            self = .idle
+        } else if self == .queued {
+            self = .idle
+            return !requiresLogin
+        }
+        return false
+    }
 }
 
 @MainActor
@@ -85,6 +108,7 @@ final class AssignmentStore: ObservableObject {
     @Published private(set) var timetableIssue: String?
     @Published private(set) var timetableNeedsLogin = false
     @Published private(set) var gradeIssue: String?
+    @Published private(set) var gradePhase: GradeSyncPhase = .idle
     @Published private(set) var importedGrades: GradeImportStorage
     @Published private(set) var attachmentFolder = AttachmentLibrary.defaultFolder
     @Published private(set) var attachmentIssue: String?
@@ -220,6 +244,7 @@ final class AssignmentStore: ObservableObject {
 
     func start() {
         if timer == nil {
+            Task { _ = await WidgetRegistration.shared.ensureRegistered() }
             let ticker = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.pulse() }
             }
@@ -238,6 +263,7 @@ final class AssignmentStore: ObservableObject {
     }
 
     func stop() {
+        inbox.stop()
         timer?.invalidate()
         timer = nil
         attachmentCopyJob?.cancel()
@@ -304,13 +330,20 @@ final class AssignmentStore: ObservableObject {
     }
 
     func syncSemesterGrades() {
-        guard !requesting else { return }
+        guard gradePhase == .idle else { return }
         if needsSetup { settingsOpen = true; return }
+        gradeIssue = nil
+        guard gradePhase.request(busy: requesting) else { return }
         do {
             if process == nil { try connect() }
-            gradeIssue = nil
-            if !send(["action": "grades"]) { gradeIssue = "The grade sync service stopped. Try again." }
-        } catch { gradeIssue = error.localizedDescription }
+            if !send(["action": "grades"]) {
+                gradePhase = .idle
+                gradeIssue = "The grade sync service stopped. Try again."
+            }
+        } catch {
+            gradePhase = .idle
+            gradeIssue = error.localizedDescription
+        }
     }
 
     func importGradeDump(_ folder: URL) {
@@ -523,7 +556,7 @@ final class AssignmentStore: ObservableObject {
         schoolTasks.map { $0.resolvingCompletion(completionOverrides[$0.id]) }
     }
 
-    func publishWidgets() {
+    func publishWidgets(force: Bool = false) {
         guard !loading else { return }
         let pins = pinnedTasks
         var data = WidgetSnapshot(theme: DeskTheme.current.rawValue,
@@ -565,17 +598,17 @@ final class AssignmentStore: ObservableObject {
         }
         data.gpa = widgetGPA()
         let path = WidgetSnapshot.file(in: root)
-        guard let encoded = try? data.encoded(), encoded != publishedWidgetData else { return }
+        guard let encoded = try? data.encoded(), force || encoded != publishedWidgetData else { return }
         do {
-            if publishedWidgetData != nil || (try? Data(contentsOf: path)) != encoded {
+            if force || publishedWidgetData != nil || (try? Data(contentsOf: path)) != encoded {
                 try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                         attributes: [.posixPermissions: 0o700])
                 try encoded.write(to: path, options: .atomic)
                 // The widget extension is sandboxed and may only read the fixed mirror path,
                 // so the active account's snapshot is copied there on every publish.
                 let mirror = Self.widgetMirror
-                try? FileManager.default.createDirectory(at: mirror.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? encoded.write(to: mirror, options: .atomic)
+                try FileManager.default.createDirectory(at: mirror.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try encoded.write(to: mirror, options: .atomic)
                 WidgetCenter.shared.reloadAllTimelines()
             }
             publishedWidgetData = encoded
@@ -739,11 +772,8 @@ final class AssignmentStore: ObservableObject {
     }
 
     private func configureInbox() {
-        if watchDownloads, (try? FileManager.default.contentsOfDirectory(
-            at: downloadsFolder, includingPropertiesForKeys: nil)) == nil {
-            dropNotice = "Cannot read the Downloads folder. Allow 作业速览 in System Settings → Privacy & Security → Files and Folders, then switch this on again."
-            inbox.setEnabled(false, folder: downloadsFolder)
-            return
+        inbox.onAccessFailure = { [weak self] in
+            self?.dropNotice = "Cannot read the Downloads folder. Allow 作业速览 in System Settings → Privacy & Security → Files and Folders, then switch this on again."
         }
         inbox.onNewFiles = { [weak self] urls in
             guard let self else { return }
@@ -866,9 +896,10 @@ final class AssignmentStore: ObservableObject {
         if requestedAction == "configure" || requestedAction == "verify" {
             settingsIssue = "The sync service stopped. Try verifying again."
         }
-        if requestedAction == "grades" || requestedAction == "import-grade-dump" {
+        if gradePhase != .idle || requestedAction == "import-grade-dump" {
             gradeIssue = "The grade sync service stopped. Try again."
         }
+        gradePhase = .idle
         requestedAction = nil
         reconnectAt = Date().addingTimeInterval(15)
         stopBackend()
@@ -902,6 +933,13 @@ final class AssignmentStore: ObservableObject {
             updateAttachmentLibrary()
         case "working":
             working = event.operation
+        case "grade-progress":
+            guard requestedAction == "grades" else { return }
+            switch event.stage {
+            case "records": gradePhase = .records
+            case "projects": gradePhase = .projects
+            default: break
+            }
         case "finished":
             requesting = false
             requestedAction = nil
@@ -937,6 +975,13 @@ final class AssignmentStore: ObservableObject {
                 timetableNeedsLogin = event.requiresLogin == true
                 timetableAfterRequest = false
             }
+            let wasQueued = gradePhase == .queued
+            let startGrades = gradePhase.finish(operation: event.operation, requiresLogin: event.requiresLogin == true)
+            if wasQueued && event.requiresLogin == true { gradeIssue = event.error }
+            if startGrades {
+                syncSemesterGrades()
+            }
+            if requesting { return }
             if timetableAfterRequest {
                 timetableAfterRequest = false
                 refreshTimetable()

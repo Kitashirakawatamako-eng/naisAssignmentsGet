@@ -145,8 +145,12 @@ struct RemainingCourse: Identifiable {
     }
 
     func percent(rate: Double) -> Double? {
+        percent(tasks: fixedRate ?? rate, final: rate)
+    }
+
+    func percent(tasks: Double, final: Double) -> Double? {
         guard active else { return course.percent }
-        return min(100, base + taskWeight * (fixedRate ?? rate) + examWeight * rate)
+        return min(100, base + taskWeight * tasks + examWeight * final)
     }
 
     func points(rate: Double) -> Double? {
@@ -167,12 +171,98 @@ struct RemainingCourse: Identifiable {
     }
 }
 
+/// A scratch calculation. Task and exam inputs are percentages, even when
+/// the published maximum is not 100. Empty overrides follow the shared values.
+struct GradeTrial {
+    var tasks = 90
+    var exams = 90
+    var taskInputs: [String: String] = [:]
+    var examInputs: [String: String] = [:]
+
+    init(rate: Int = 90) {
+        tasks = rate
+        exams = rate
+    }
+
+    init(plan: RemainingPlan) {
+        for row in plan.rows where row.model.active {
+            if row.model.taskWeight > 0 { taskInputs[row.id] = String(row.taskRate) }
+            if row.model.examWeight > 0 { examInputs[row.id] = String(row.rate) }
+        }
+    }
+
+    func rate(_ model: RemainingCourse, exam: Bool) -> Double? {
+        let specific = (exam ? examInputs : taskInputs)[model.id] ?? ""
+        let fallback = Double(exam ? exams : tasks)
+        guard model.active, (exam ? model.examWeight : model.taskWeight) > 0,
+              !specific.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fallback }
+        guard let value = GradePoints.number(specific), value <= 100 else { return nil }
+        return value
+    }
+
+    func forecast(_ model: RemainingCourse) -> GoalCourse? {
+        guard model.active else { return model.course }
+        guard let tasks = rate(model, exam: false), let exam = rate(model, exam: true),
+              let percent = model.percent(tasks: tasks, final: exam) else { return nil }
+        return model.course.replacingPercent(percent)
+    }
+
+    func gpa(_ models: [RemainingCourse], prior: GPACreditTotal = .init()) -> Double? {
+        let courses = models.compactMap(forecast)
+        guard courses.count == models.count else { return nil }
+        return GoalCourse.total(courses, prior: prior)?.average
+    }
+
+    // Try whole points on a 100-point final, holding every other score constant.
+    func nextExamScore(_ model: RemainingCourse) -> (score: Int, points: Double)? {
+        guard model.active, model.examWeight > 0, let before = forecast(model)?.points,
+              let exam = rate(model, exam: true), exam < 100 else { return nil }
+        var candidate = self
+        for score in (Int(exam) + 1)...100 {
+            candidate.examInputs[model.id] = String(score)
+            if let points = candidate.forecast(model)?.points, points > before + 1e-10 {
+                return (score, points)
+            }
+        }
+        return nil
+    }
+
+    struct ExamSuggestion {
+        let id, name: String
+        let from: Double
+        let score: Int
+        let gpa: Double
+    }
+
+    // Compare the next reachable tier in each subject. For equal weighted gains,
+    // prefer the smaller increase in the final exam score.
+    func examSuggestion(_ models: [RemainingCourse], prior: GPACreditTotal = .init(),
+                        focusedID: String? = nil) -> ExamSuggestion? {
+        guard let current = gpa(models, prior: prior) else { return nil }
+        var best: ExamSuggestion?
+        for model in models where focusedID == nil || model.id == focusedID {
+            guard let from = rate(model, exam: true), let next = nextExamScore(model) else { continue }
+            var alternative = self
+            alternative.examInputs[model.id] = String(next.score)
+            guard let improved = alternative.gpa(models, prior: prior), improved > current + 1e-10 else { continue }
+            if let best {
+                if improved < best.gpa - 1e-10 { continue }
+                if abs(improved - best.gpa) < 1e-10, Double(next.score) - from >= Double(best.score) - best.from { continue }
+            }
+            best = ExamSuggestion(id: model.id, name: model.course.name, from: from, score: next.score, gpa: improved)
+        }
+        return best
+    }
+}
+
 struct RemainingPlan {
     struct Row: Identifiable {
         let model: RemainingCourse
         let rate, points: Double
         var id: String { model.id }
         var taskRate: Double { model.fixedRate ?? rate }
+        var examMaximum: Double { model.finals.count == 1 ? model.finals[0].maximum : 100 }
+        var examGoal: Double { min(examMaximum, ceil(needed(examMaximum, exam: true))) }
         func needed(_ maximum: Double, exam: Bool = false) -> Double {
             min(maximum, ceil(maximum * (exam ? rate : taskRate) - 1e-9) / 100)
         }

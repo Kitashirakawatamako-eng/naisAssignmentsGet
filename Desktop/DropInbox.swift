@@ -6,7 +6,9 @@ import Foundation
 @MainActor
 final class DropInbox {
     var onNewFiles: (([URL]) -> Void)?
+    var onAccessFailure: (() -> Void)?
     private var source: DispatchSourceFileSystemObject?
+    private var startup: Task<Void, Never>?
     private var known: Set<String> = []
     private var folder: URL?
     private var started = Date()
@@ -17,10 +19,24 @@ final class DropInbox {
         stop()
         self.folder = folder
         guard enabled else { return }
-        known = Set(list(folder).map(key))
-        started = Date()
-        let descriptor = open(folder.path, O_EVTONLY)
-        guard descriptor >= 0 else { return }
+        // Downloads access may wait for a macOS permission prompt. Never hold up the window.
+        startup = Task { [weak self] in
+            let (descriptor, baseline) = await Task.detached(priority: .utility) { () -> (Int32, Set<String>) in
+                guard let files = Self.list(folder) else { return (-1, []) }
+                return (open(folder.path, O_EVTONLY), Set(files.map(Self.key)))
+            }.value
+            guard !Task.isCancelled, let self else {
+                if descriptor >= 0 { close(descriptor) }
+                return
+            }
+            guard descriptor >= 0 else { self.onAccessFailure?(); return }
+            self.known = baseline
+            self.started = Date()
+            self.watch(descriptor)
+        }
+    }
+
+    private func watch(_ descriptor: Int32) {
         let watcher = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write], queue: .main)
         watcher.setEventHandler { [weak self] in self?.scan() }
         watcher.setCancelHandler { close(descriptor) }
@@ -29,26 +45,27 @@ final class DropInbox {
     }
 
     func stop() {
+        startup?.cancel()
+        startup = nil
         source?.cancel()
         source = nil
     }
 
-    private func list(_ folder: URL) -> [URL] {
-        (try? FileManager.default.contentsOfDirectory(
+    private nonisolated static func list(_ folder: URL) -> [URL]? {
+        try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles])) ?? []
+            options: [.skipsHiddenFiles])
     }
 
-    private func key(_ url: URL) -> String {
+    private nonisolated static func key(_ url: URL) -> String {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         return "\(url.lastPathComponent)|\(values?.fileSize ?? 0)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
     }
 
     private func scan() {
-        guard let folder else { return }
-        let files = list(folder)
-        let fresh = files.filter { !known.contains(key($0)) }
-        known.formUnion(files.map(key))
+        guard let folder, let files = Self.list(folder) else { return }
+        let fresh = files.filter { !known.contains(Self.key($0)) }
+        known.formUnion(files.map(Self.key))
         let ready = fresh.filter { url in
             let ext = url.pathExtension.lowercased()
             guard !["download", "crdownload", "part", "tmp"].contains(ext) else { return false }

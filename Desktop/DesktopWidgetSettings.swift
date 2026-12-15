@@ -5,7 +5,8 @@ struct DesktopWidgetSettings: View {
     @ObservedObject var store: AssignmentStore
     @AppStorage("showTimetableInMenuBar") private var showTimetableInMenuBar = false
     @State private var showingPreview = false
-    @State private var requestedRefresh = false
+    @State private var checking = false
+    @State private var status: LocalizedStringKey?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -19,15 +20,12 @@ struct DesktopWidgetSettings: View {
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button(showingPreview ? "Hide Preview" : "Preview Widgets") { showingPreview.toggle() }
-                Button("Refresh Widgets") {
-                    store.publishWidgets()
-                    WidgetCenter.shared.reloadAllTimelines()
-                    requestedRefresh = true
-                }
+                Button("Check and refresh widgets") { Task { await checkWidgets(refresh: true) } }
+                    .disabled(checking || store.loading)
+                if checking { ProgressView().controlSize(.small) }
             }
-            if requestedRefresh {
-                Text("Refresh requested. macOS decides when desktop widgets update.")
-                    .font(.caption).foregroundStyle(.secondary)
+            if let status {
+                Text(status).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if showingPreview {
                 VStack(alignment: .leading, spacing: 10) {
@@ -63,6 +61,33 @@ struct DesktopWidgetSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+        }.task { await checkWidgets(refresh: false) }
+    }
+
+    @MainActor private func checkWidgets(refresh: Bool) async {
+        guard !checking else { return }
+        checking = true
+        defer { checking = false }
+        if refresh {
+            guard await WidgetRegistration.shared.ensureRegistered() else {
+                status = "Could not verify the widget extension. Reopen the app from Applications and try again."
+                return
+            }
+            store.publishWidgets(force: true)
+        }
+        do {
+            let items: [WidgetInfo] = try await withCheckedThrowingContinuation { continuation in
+                WidgetCenter.shared.getCurrentConfigurations { continuation.resume(with: $0) }
+            }
+            if items.isEmpty {
+                status = "No widgets are placed. Right-click the desktop, choose Edit Widgets and search for Assignment Overview."
+            } else if refresh {
+                status = "Refresh requested for \(items.count) widgets. macOS schedules the update."
+            } else {
+                status = "macOS reports \(items.count) widgets in use."
+            }
+        } catch {
+            status = "macOS could not report the current widgets. Try checking again."
         }
     }
 

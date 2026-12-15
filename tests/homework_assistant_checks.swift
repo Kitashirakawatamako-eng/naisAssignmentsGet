@@ -54,6 +54,7 @@ import Foundation
         checkDeadlinesAndTimetable()
         try checkWidgetAndAttachmentLibrary(in: dir)
         checkGradeAnalysis()
+        checkGradeQueue()
         checkGoalPlanner()
         checkRemainingGoal()
         try checkGradeImport(in: dir)
@@ -96,6 +97,23 @@ import Foundation
         print("Passed: grade CSV, merge preview, zero score, idempotency, local storage, semester boundaries and settings migration.")
     }
 
+    static func checkGradeQueue() {
+        for operation in ["sync", "poll", "timetable", "submit", "import-grade-dump"] {
+            var phase = GradeSyncPhase.idle
+            assert(!phase.request(busy: true) && phase == .queued)
+            assert(!phase.request(busy: true))
+            assert(phase.finish(operation: operation, requiresLogin: false))
+            assert(phase.request(busy: false) && phase == .summary)
+            assert(!phase.request(busy: true))
+            phase = .records
+            assert(!phase.finish(operation: "grades", requiresLogin: false) && phase == .idle)
+            assert(!phase.finish(operation: "poll", requiresLogin: false))
+        }
+        var blocked = GradeSyncPhase.queued
+        assert(!blocked.finish(operation: "sync", requiresLogin: true) && blocked == .idle)
+        print("Passed: manual grade sync, queue, duplicate suppression and login failure.")
+    }
+
     static func checkRemainingGoal() {
         let scale = GPAScale("0=0\n60=2\n80=3\n90=4")!
         let entry = GoalCourse(id: "a", name: "A", percent: 80, points: 3, credits: 2, scale: scale, bonus: 1)
@@ -120,11 +138,43 @@ import Foundation
         let plan = RemainingPlan(courses: [m], target: 5)!
         assert(plan.reachable == 4 && plan.projection == 4 && plan.rows[0].rate == 80)
         assert(plan.rows[0].needed(12) == 9.6 && plan.rows[0].needed(80, exam: true) == 64)
+        assert(plan.rows[0].examGoal == 64 && plan.rows[0].examMaximum == 80)
+        assert(RemainingPlan.Row(model: m, rate: 80.01, points: 4).examGoal == 65)
+        assert(GradeTrial(plan: plan).gpa([m]) == plan.projection)
+        let preset = model(.init(taskRate: 95))
+        let targeted = RemainingPlan(courses: [preset], target: 4)!
+        var scratch = GradeTrial(plan: targeted)
+        assert(scratch.rate(preset, exam: true) == 65 && scratch.rate(preset, exam: false) == 95)
+        assert(scratch.gpa([preset]) == targeted.projection)
+        scratch.examInputs["a"] = "64.99"
+        assert(scratch.gpa([preset]) == 3)
+        assert(scratch.nextExamScore(preset)?.score == 65 && scratch.nextExamScore(preset)?.points == 4)
+        assert(GradeTrial(rate: 100).nextExamScore(preset) == nil)
+        scratch.taskInputs["a"] = "101"
+        assert(scratch.gpa([preset]) == nil && scratch.gpa([model(locked: true)]) == 3)
+        scratch.taskInputs["a"] = ""
+        scratch.examInputs["a"] = "８０"
+        assert(near(scratch.forecast(preset)?.percent, 82))
+        assert(scratch.gpa([m]) == 4 && preset.settings.taskRate == 95)
         assert(RemainingPlan(courses: [model(locked: true)], target: 5)!.reachable == 3)
         let fixed = RemainingCourse(course: regular, school: nil, items: [], records: [])
         var prior = GPACreditTotal()
         prior.add(points: 2, credits: 3)
         assert(RemainingPlan(courses: [m, fixed], target: 4, prior: prior)!.reachable == 3)
+        assert(GradeTrial(rate: 100).gpa([m, fixed], prior: prior) == 3)
+        assert(GradeTrial(rate: 0).gpa([m, fixed]) == 2)
+        let second = RemainingCourse(course: regular, school: course, items: [project, exam], records: [])
+        var draft = GradeTrial(rate: 75)
+        draft.examInputs["b"] = "84"
+        let suggestion = draft.examSuggestion([m, second], prior: prior)!
+        assert(suggestion.id == "a" && suggestion.score == 85 && suggestion.from == 75)
+        assert(draft.examSuggestion([m, second], focusedID: "b")?.score == 85)
+        draft.examInputs[suggestion.id] = String(suggestion.score)
+        assert(draft.gpa([m, second], prior: prior) == suggestion.gpa)
+        assert(draft.examSuggestion([m, second], prior: prior)?.id == "b")
+        assert(draft.examSuggestion([m, fixed], prior: prior) == nil)
+        draft.taskInputs["a"] = "invalid"
+        assert(draft.examSuggestion([m, second]) == nil)
         assert(RemainingPlan(courses: [m], target: 0, protect: true)!.projection == 3)
         print("Passed: weighted GPA limit, finals, project assignments, locked and omitted scores, fixed-rate and cumulative planning.")
     }
@@ -335,6 +385,10 @@ import Foundation
     }
 
     static func checkWidgetAndAttachmentLibrary(in root: URL) throws {
+        let path = "/Applications/作业速览.app/Contents/PlugIns/TimetableWidget.appex"
+        assert(WidgetRegistration.contains(path, in: "  local.spassignments.desktop.timetable(1)\tid\tdate\t" + path + "\n (1 plug-in)"))
+        assert(!WidgetRegistration.contains(path, in: "test\t/tmp" + path))
+        assert(!WidgetRegistration.contains(path, in: "  (no matches)"))
         let when = Beijing.parse("2026-11-20T10:00:00+08:00")!
         let pin = WidgetAssignment(id: "task & review/2", title: "Review notes", subject: "Math", due: when, pending: true)
         let day = Beijing.day(when)
@@ -495,6 +549,12 @@ import Foundation
                                   room: nil, teacher: nil, temporary: false)
         assert(lesson.compactStart(relativeTo: now) == Beijing.shortDay(next) + " 08:00")
         assert(lesson.compactStart(relativeTo: next) == "08:00")
+        let before = next.addingTimeInterval(-600)
+        assert(Timetable.menuSummary(covered: true, current: nil, next: lesson, now: before, chinese: true) == "下节 08:00 Math")
+        assert(Timetable.menuSummary(covered: true, current: nil, next: lesson, now: now, chinese: false) == "Next: Nov 20 08:00 Math")
+        assert(Timetable.menuSummary(covered: true, current: lesson, next: nil, now: next, chinese: true) == "本节 Math")
+        assert(Timetable.menuSummary(covered: true, current: nil, next: nil, now: now, chinese: true) == "暂无课程")
+        assert(Timetable.menuSummary(covered: false, current: nil, next: lesson, now: now, chinese: true) == "课表待更新")
         let preferences = UserDefaults.standard
         let original = preferences.object(forKey: "interfaceLanguage")
         defer { preferences.set(original, forKey: "interfaceLanguage") }

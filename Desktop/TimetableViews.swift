@@ -97,7 +97,7 @@ struct TimetableWindow: View {
 
             HStack {
                 Picker("Timetable Range", selection: $range) {
-                    ForEach(TimetableRange.allCases) { range in Text(range.rawValue).tag(range) }
+                    ForEach(TimetableRange.allCases) { range in Text(LocalizedStringKey(range.rawValue)).tag(range) }
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
                 Spacer()
@@ -166,7 +166,7 @@ struct TimetableWindow: View {
         }
     }
 
-    private func empty(_ text: String) -> some View {
+    private func empty(_ text: LocalizedStringKey) -> some View {
         Text(text).foregroundStyle(.secondary).padding(.vertical, 35)
     }
 }
@@ -261,34 +261,39 @@ private struct WeekGrid: View {
     }
 }
 
-private struct LessonStatus: View {
-    let caption: String
+struct LessonStatus: View {
+    let caption: LocalizedStringKey
     let lesson: SchoolLesson?
     let now: Date
-    let empty: String
+    let empty: LocalizedStringKey
     var active = false
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        // A menu extra inherits the menu bar's appearance, independently of the main window.
+        let highlighted = active && lesson != nil
+        let accent = scheme == .dark ? Color(red: 0.45, green: 0.86, blue: 0.82) : Color(red: 0.04, green: 0.38, blue: 0.38)
         VStack(alignment: .leading, spacing: 5) {
             Label(caption, systemImage: active ? "clock.fill" : "arrow.right.circle")
-                .font(.caption.weight(.semibold)).foregroundStyle(active ? jade : .secondary)
-            Text(lesson?.title ?? empty)
-                .font(.callout.weight(.semibold)).foregroundStyle(lesson == nil ? .secondary : .primary)
+                .font(.callout.weight(.semibold)).foregroundStyle(highlighted ? accent : .primary.opacity(0.8))
+            (lesson.map { Text(verbatim: $0.title) } ?? Text(empty))
+                .font(.headline).foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
             if let lesson {
                 Text(lesson.timeAndRoom(relativeTo: now))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .font(.callout.monospacedDigit()).foregroundStyle(.primary.opacity(0.8))
             }
         }
         .padding(11)
-        .frame(maxWidth: .infinity, minHeight: 77, alignment: .topLeading)
-        .background(active && lesson != nil ? jade.opacity(0.14) : panel, in: RoundedRectangle(cornerRadius: 9))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(highlighted ? accent.opacity(0.12) : Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .combine)
     }
 }
 
 struct TimetableMenuLabel: View {
     @ObservedObject var store: AssignmentStore
+    @Environment(\.locale) private var locale
 
     var body: some View {
         Label(title, systemImage: "calendar").labelStyle(.titleAndIcon)
@@ -296,12 +301,8 @@ struct TimetableMenuLabel: View {
     }
 
     private var title: String {
-        guard store.timetableCoversToday else { return "Timetable not updated" }
-        let current = store.currentLesson.map { "Now: " + $0.menuTitle } ?? "No class now"
-        guard let next = store.nextLesson else { return current + " · No next class" }
-        let today = Beijing.calendar.isDate(next.startAt, inSameDayAs: store.now)
-        let prefix = today ? "" : Beijing.weekday(next.startAt) + " "
-        return current + " · Next: " + prefix + Beijing.clock(next.startAt) + " " + next.menuTitle
+        Timetable.menuSummary(covered: store.timetableCoversToday, current: store.currentLesson,
+                              next: store.nextLesson, now: store.now, chinese: locale.identifier.hasPrefix("zh"))
     }
 }
 
@@ -339,7 +340,7 @@ struct TimetableMenu: View {
         }
         .padding(14)
         .frame(width: 286)
-        .tint(jade)
+        .tint(.accentColor)
     }
 
     private func reveal(_ page: DeskPage) {

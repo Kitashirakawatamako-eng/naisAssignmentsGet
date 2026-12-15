@@ -40,11 +40,13 @@ def grade_semester(client, now):
     return semester, start, end
 
 
-def semester_grades(client, now, root=None):
+def semester_grades(client, now, root=None, progress=None):
     semester, start, end = grade_semester(client, now)
     rows = school.collect_term_rows(client, semester, start.date().isoformat(), end.date().isoformat())
     grades = normalize_term_grades(rows, semester, start, end, now)
     if root is not None and grades["ungraded"]:
+        if progress:
+            progress("projects")
         attach_projects(client, root, grades)
     return grades
 
@@ -455,6 +457,8 @@ class DesktopBackend:
         else:
             self.failures = 0
             self.login_block = None
+            # Leave room for manual actions even when the previous poll took a minute.
+            self.next_check = max(self.next_check, time.monotonic() + 12)
 
     def handle(self, request):
         action = request.get("action")
@@ -492,7 +496,10 @@ class DesktopBackend:
                 try:
                     with school.lock(self.root, "grades"):
                         self.synchronize_dynamic_grades(now)
-                        grades = school.check_with_login(lambda client: semester_grades(client, now, self.root))
+                        def progress(stage):
+                            emit("grade-progress", operation="grades", stage=stage)
+                        progress("records")
+                        grades = school.check_with_login(lambda client: semester_grades(client, now, self.root, progress))
                         school.save_json(self.root / GRADE_FILE, grades)
                 except school.RateLimited as exc:
                     self.wait_for_server(exc)

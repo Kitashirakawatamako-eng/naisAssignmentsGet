@@ -1,0 +1,150 @@
+import SwiftUI
+
+/// Draft scores live only on the planner screen and never change school grades.
+struct GradeTrialTable: View {
+    let models: [RemainingCourse]
+    let current: Double
+    let prior: GPACreditTotal
+    let target: Double?
+    @Binding var trial: GradeTrial
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private struct Field: Hashable {
+        let id: String
+        let exam: Bool
+    }
+    @FocusState private var focus: Field?
+
+    var body: some View {
+        let estimate = trial.gpa(models, prior: prior)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("Forecast GPA").font(.headline)
+            Text(verbatim: estimate.map(planGPA) ?? "—")
+                .font(.system(size: 32, weight: .semibold, design: .rounded))
+                .monospacedDigit().foregroundStyle(jade)
+                .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: estimate)
+            if let estimate {
+                Text("Currently \(planGPA(current))").foregroundStyle(.secondary)
+                if let target {
+                    if let limit = GradeTrial(rate: 100).gpa(models, prior: prior), target > limit + 1e-10 {
+                        Text("Full marks on the remaining work would give you \(planGPA(limit)).")
+                    } else if estimate + 1e-10 >= target {
+                        Label("Meets your \(planGPA(target)) goal", systemImage: "checkmark.circle.fill").foregroundStyle(jade)
+                    } else {
+                        Text("Goal \(planGPA(target)) · short by \(planGPA(target - estimate))")
+                    }
+                }
+            } else {
+                Text("Check the highlighted scores. Use numbers from 0 to 100.").foregroundStyle(.orange)
+            }
+            Spacer()
+            Button("Start over") { focus = nil; trial = GradeTrial() }
+        }
+        HStack(spacing: 8) {
+            Text("Set tasks and finals to").foregroundStyle(.secondary)
+            ForEach([80, 85, 90, 95, 100], id: \.self) { value in
+                let sample = GradeTrial(rate: value)
+                let score = sample.gpa(models, prior: prior)
+                Button {
+                    focus = nil
+                    trial = sample
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(verbatim: "\(value)%").fontWeight(.medium)
+                        if let score {
+                            Text(verbatim: "→ \(planGPA(score))").foregroundStyle(.secondary)
+                        }
+                    }.monospacedDigit()
+                }.help("Replace all editable scores with \(value)%")
+            }
+            Spacer()
+            Text("Out of 100 · Preview only").font(.callout).foregroundStyle(.secondary)
+        }
+        hint.frame(minHeight: 23, alignment: .leading)
+        Grid(alignment: .trailing, horizontalSpacing: 25, verticalSpacing: 5) {
+            GridRow {
+                Text("Subjects").frame(maxWidth: .infinity, alignment: .leading)
+                fillMenu(exam: false)
+                fillMenu(exam: true)
+                Text("Estimated course grade")
+                Text("Course points")
+            }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
+            ForEach(models) { model in
+                Divider().gridCellUnsizedAxes(.horizontal)
+                let result = trial.forecast(model)
+                GridRow {
+                    Text(verbatim: model.course.name).lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if model.active {
+                        scoreInput(model, exam: false)
+                    } else {
+                        Text(model.locked ? "Locked" : "Held constant").foregroundStyle(.secondary)
+                    }
+                    scoreInput(model, exam: true)
+                    Text(verbatim: result?.percent.map(rateText) ?? "—")
+                    pointsChange(model, projected: result?.points)
+                }
+            }
+        }.monospacedDigit()
+    }
+
+    @ViewBuilder private var hint: some View {
+        if let next = trial.examSuggestion(models, prior: prior, focusedID: focus?.id) {
+            HStack(spacing: 10) {
+                Image(systemName: "lightbulb").foregroundStyle(jade).accessibilityHidden(true)
+                Text("Raise only the \(next.name) final from \(scoreText(next.from)) to \(next.score) and your GPA would be \(planGPA(next.gpa)).")
+                Button("Try \(next.score) points") {
+                    focus = nil
+                    trial.examInputs[next.id] = String(next.score)
+                }.buttonStyle(.link)
+            }
+        } else if let model = models.first(where: { $0.id == focus?.id }),
+           let before = trial.forecast(model)?.points, model.examWeight > 0 {
+            Text("\(model.course.name) · Raising only the final cannot increase the current forecast of \(scoreText(before)) points.")
+                .foregroundStyle(.secondary)
+        } else {
+            Text("Change a score below to see your GPA update. All inputs are out of 100 and only affect this preview.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func fillMenu(exam: Bool) -> some View {
+        Menu {
+            ForEach([70, 75, 80, 85, 90, 95, 100], id: \.self) { rate in
+                Button("Set all to \(rate)%") {
+                    focus = nil
+                    if exam {
+                        trial.exams = rate
+                        trial.examInputs = [:]
+                    } else {
+                        trial.tasks = rate
+                        trial.taskInputs = [:]
+                    }
+                }
+            }
+        } label: {
+            Text(exam ? "Final / 100" : "Each task / 100")
+        }.fixedSize()
+    }
+
+    @ViewBuilder private func scoreInput(_ model: RemainingCourse, exam: Bool) -> some View {
+        if model.active && (exam ? model.examWeight : model.taskWeight) > 0 {
+            let key: WritableKeyPath<GradeTrial, [String: String]> = exam ? \.examInputs : \.taskInputs
+            let input = Binding<String>(get: { trial[keyPath: key][model.id] ?? "" },
+                                        set: { trial[keyPath: key][model.id] = $0.isEmpty ? nil : $0 })
+            let valid = trial.rate(model, exam: exam) != nil
+            HStack {
+                if !exam { Text("\(model.taskCount) tasks").font(.caption).foregroundStyle(.secondary) }
+                TextField(exam ? "Final / 100" : "Each task / 100", text: input,
+                          prompt: Text(verbatim: String(exam ? trial.exams : trial.tasks)).foregroundColor(.secondary))
+                    .focused($focus, equals: Field(id: model.id, exam: exam))
+                    .labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                    .frame(width: 72)
+                    .accessibilityLabel(Text(verbatim: model.course.name + " ") + Text(exam ? "Final / 100" : "Each task / 100"))
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(valid ? Color.clear : .orange))
+            }
+        } else {
+            Text(verbatim: "—").foregroundStyle(.secondary)
+        }
+    }
+}

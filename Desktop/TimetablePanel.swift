@@ -61,7 +61,7 @@ final class TimetablePanelController: NSObject, NSWindowDelegate {
         window.animationBehavior = .none
         window.contentView = TimetableHostingView(rootView: TimetablePanelCard(
             store: store, openTimetable: { [weak self] in self?.openTimetable?() }
-        ).modifier(AppearanceSurface()).frame(width: Self.size.width, height: Self.size.height))
+        ).frame(width: Self.size.width, height: Self.size.height))
         window.delegate = self
         return window
     }
@@ -102,12 +102,13 @@ private final class TimetableHostingView<Content: View>: NSHostingView<Content> 
 private struct TimetablePanelCard: View {
     @ObservedObject var store: AssignmentStore
     let openTimetable: () -> Void
+    @AppStorage("interfaceLanguage") private var language = "zh-Hans"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
                 ZStack(alignment: .leading) {
-                    Label("Timetable", systemImage: "calendar").font(.caption.weight(.semibold)).foregroundStyle(jade)
+                    Label("Timetable", systemImage: "calendar").font(.caption.weight(.semibold)).foregroundStyle(.primary)
                     PanelDragArea().accessibilityHidden(true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -127,18 +128,19 @@ private struct TimetablePanelCard: View {
             RoundedRectangle(cornerRadius: 13).strokeBorder(.primary.opacity(0.14))
                 .allowsHitTesting(false)
         }
+        .environment(\.locale, Locale(identifier: language))
     }
 
-    private func lessonRow(_ caption: String, lesson: SchoolLesson?, empty: String) -> some View {
+    private func lessonRow(_ caption: LocalizedStringKey, lesson: SchoolLesson?, empty: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 9) {
             Text(caption)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(jade)
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(jade.opacity(0.13), in: RoundedRectangle(cornerRadius: 5))
+                .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 2) {
-                Text(lesson?.title ?? empty)
+                (lesson.map { Text(verbatim: $0.title) } ?? Text(empty))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(lesson == nil ? .secondary : .primary)
                     .lineLimit(1)
@@ -152,10 +154,10 @@ private struct TimetablePanelCard: View {
         }
         .frame(height: 32, alignment: .topLeading)
         .accessibilityElement(children: .combine)
-        .help(lesson?.title ?? empty)
+        .help(lesson.map { Text(verbatim: $0.title) } ?? Text(empty))
     }
 
-    private func panelButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func panelButton(_ title: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 10, weight: .semibold))

@@ -90,6 +90,16 @@ struct GPAWindow: View {
         return courses.first?.id
     }
 
+    private var syncTitle: LocalizedStringKey {
+        switch store.gradePhase {
+        case .idle: return "Sync Semester Grades"
+        case .queued: return "Grade sync queued"
+        case .summary: return "Reading course grades…"
+        case .records: return "Reading task scores…"
+        case .projects: return "Matching categories…"
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -103,10 +113,9 @@ struct GPAWindow: View {
                 Button {
                     store.syncSemesterGrades()
                 } label: {
-                    Label(store.working == "grades" ? LocalizedStringKey("Syncing Grades…") : "Sync Semester Grades",
-                          systemImage: "arrow.clockwise")
+                    Label(syncTitle, systemImage: store.gradePhase == .queued ? "clock" : "arrow.clockwise")
                 }
-                .disabled(store.requesting)
+                .disabled(store.gradePhase != .idle)
                 .help("Sync published grades and ungraded task categories without downloading attachments.")
                 Menu {
                     Link("Open School Grades", destination: URL(string: "https://naisstu.schoolis.cn/Home#!/realtime/list")!)
@@ -139,7 +148,7 @@ struct GPAWindow: View {
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                         .monospacedDigit().foregroundStyle(jade)
                     if let limit = GoalCourse.maximum(goalCourses) {
-                        Text(verbatim: "/ " + gpaText(limit)).font(.title2).foregroundStyle(.secondary)
+                        Text("Theoretical maximum \(gpaText(limit))").font(.callout).foregroundStyle(.secondary)
                             .help("Credit-weighted maximum for included courses")
                     }
                 } else if !offline, let school = book?.schoolGpa {
@@ -155,12 +164,17 @@ struct GPAWindow: View {
             .padding(.horizontal, 22).padding(.vertical, 10)
             .background(jade.opacity(0.06))
             Divider()
-            if let issue = importIssue ?? (offline ? nil : store.gradeIssue ?? book?.syncIssue), store.working != "grades" {
+            if store.gradePhase == .queued {
+                Label("Grades will sync automatically after the current request finishes.", systemImage: "clock")
+                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                Divider()
+            }
+            if let issue = importIssue ?? (offline ? nil : store.gradeIssue ?? book?.syncIssue), store.gradePhase == .idle {
                 Label(LocalizedStringKey(issue), systemImage: "exclamationmark.circle")
                     .foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 Divider()
             }
-            if !offline, let issue = book?.dynamicIssue, store.working != "grades", issue != store.gradeIssue {
+            if !offline, let issue = book?.dynamicIssue, store.gradePhase == .idle, issue != store.gradeIssue {
                 Label(LocalizedStringKey(issue), systemImage: "exclamationmark.circle")
                     .foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading).padding(10)
                 Divider()
@@ -179,7 +193,7 @@ struct GPAWindow: View {
                             reverseOpen = threshold != nil
                             target = plain(threshold ?? schoolCourseByID[id]?.percent ?? 90)
                             planning = false
-                        }
+                        }.id(goalKey)
                         transcriptGPA
                     }.padding(18).frame(maxWidth: 1160).frame(maxWidth: .infinity)
                 }

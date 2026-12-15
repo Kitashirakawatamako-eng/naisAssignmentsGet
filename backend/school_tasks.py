@@ -44,7 +44,9 @@ TZ = ZoneInfo("Asia/Shanghai")
 AUTH = ROOT / ".private/session.json"
 AUTO_LOGIN = AUTH.with_name("auto-login.json")
 STATUS = {1: "按时完成", 2: "未完成", 3: "延迟完成", 4: "抄袭", 5: "按时完成", 6: "免交"}
-PAGE_SIZE = 12  # Match the student portal's usual request size.
+# Fetch the same rows with fewer sequential requests on slow school connections.
+PAGE_SIZE = 60
+PORTAL_PAGE_SIZE = 12
 POLL_SECONDS = 60
 DETAIL_RECHECK = timedelta(minutes=30)
 SEMESTER_RECHECK_SECONDS = 1800
@@ -508,12 +510,12 @@ def collect_list(client, since, semester=None):
                       if (started := due_date(row.get("beginTime"))) and started >= since]
 
 
-def collect_term_rows(client, semester, begin, end):
+def collect_term_rows(client, semester, begin, end, *, page_size=PAGE_SIZE):
     rows, seen, total = [], set(), None
     for page in range(1, 1001):
         data = client.get("/api/LearningTask/GetList", semesterId=semester["id"],
                           beginTime=begin, endTime=end,
-                          pageIndex=page, pageSize=PAGE_SIZE, key="")
+                          pageIndex=page, pageSize=page_size, key="")
         if not isinstance(data, dict) or type(data.get("totalCount")) is not int or data["totalCount"] < 0:
             raise SyncError("任务分页格式发生变化，未更新同步记录。")
         items = data.get("list")
@@ -523,6 +525,10 @@ def collect_term_rows(client, semester, begin, end):
             raise SyncError("任务分页缺少列表，未更新同步记录。")
         if total is None:
             total = data["totalCount"]
+            # If the portal caps the response, restart with its usual page size.
+            # Never mix page offsets from two sizes in one result.
+            if page_size > PORTAL_PAGE_SIZE and 0 < len(items) < min(total, page_size):
+                return collect_term_rows(client, semester, begin, end, page_size=PORTAL_PAGE_SIZE)
         if data["totalCount"] != total:
             raise TemporarySyncError("学校作业列表正在更新。")
         for row in items:
