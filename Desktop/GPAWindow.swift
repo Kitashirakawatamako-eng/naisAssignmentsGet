@@ -148,7 +148,7 @@ struct GPAWindow: View {
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                         .monospacedDigit().foregroundStyle(jade)
                     if let limit = GoalCourse.maximum(goalCourses) {
-                        Text(verbatim: "/ " + gpaText(limit)).font(.title2).foregroundStyle(.secondary)
+                        Text("Theoretical maximum \(gpaText(limit))").font(.callout).foregroundStyle(.secondary)
                             .help("Credit-weighted maximum for included courses")
                     }
                 } else if !offline, let school = book?.schoolGpa {
@@ -193,7 +193,7 @@ struct GPAWindow: View {
                             reverseOpen = threshold != nil
                             target = plain(threshold ?? schoolCourseByID[id]?.percent ?? 90)
                             planning = false
-                        }
+                        }.id(goalKey)
                         transcriptGPA
                     }.padding(18).frame(maxWidth: 1160).frame(maxWidth: .infinity)
                 }

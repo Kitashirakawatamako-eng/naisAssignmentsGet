@@ -138,11 +138,43 @@ import Foundation
         let plan = RemainingPlan(courses: [m], target: 5)!
         assert(plan.reachable == 4 && plan.projection == 4 && plan.rows[0].rate == 80)
         assert(plan.rows[0].needed(12) == 9.6 && plan.rows[0].needed(80, exam: true) == 64)
+        assert(plan.rows[0].examGoal == 64 && plan.rows[0].examMaximum == 80)
+        assert(RemainingPlan.Row(model: m, rate: 80.01, points: 4).examGoal == 65)
+        assert(GradeTrial(plan: plan).gpa([m]) == plan.projection)
+        let preset = model(.init(taskRate: 95))
+        let targeted = RemainingPlan(courses: [preset], target: 4)!
+        var scratch = GradeTrial(plan: targeted)
+        assert(scratch.rate(preset, exam: true) == 65 && scratch.rate(preset, exam: false) == 95)
+        assert(scratch.gpa([preset]) == targeted.projection)
+        scratch.examInputs["a"] = "64.99"
+        assert(scratch.gpa([preset]) == 3)
+        assert(scratch.nextExamScore(preset)?.score == 65 && scratch.nextExamScore(preset)?.points == 4)
+        assert(GradeTrial(rate: 100).nextExamScore(preset) == nil)
+        scratch.taskInputs["a"] = "101"
+        assert(scratch.gpa([preset]) == nil && scratch.gpa([model(locked: true)]) == 3)
+        scratch.taskInputs["a"] = ""
+        scratch.examInputs["a"] = "８０"
+        assert(near(scratch.forecast(preset)?.percent, 82))
+        assert(scratch.gpa([m]) == 4 && preset.settings.taskRate == 95)
         assert(RemainingPlan(courses: [model(locked: true)], target: 5)!.reachable == 3)
         let fixed = RemainingCourse(course: regular, school: nil, items: [], records: [])
         var prior = GPACreditTotal()
         prior.add(points: 2, credits: 3)
         assert(RemainingPlan(courses: [m, fixed], target: 4, prior: prior)!.reachable == 3)
+        assert(GradeTrial(rate: 100).gpa([m, fixed], prior: prior) == 3)
+        assert(GradeTrial(rate: 0).gpa([m, fixed]) == 2)
+        let second = RemainingCourse(course: regular, school: course, items: [project, exam], records: [])
+        var draft = GradeTrial(rate: 75)
+        draft.examInputs["b"] = "84"
+        let suggestion = draft.examSuggestion([m, second], prior: prior)!
+        assert(suggestion.id == "a" && suggestion.score == 85 && suggestion.from == 75)
+        assert(draft.examSuggestion([m, second], focusedID: "b")?.score == 85)
+        draft.examInputs[suggestion.id] = String(suggestion.score)
+        assert(draft.gpa([m, second], prior: prior) == suggestion.gpa)
+        assert(draft.examSuggestion([m, second], prior: prior)?.id == "b")
+        assert(draft.examSuggestion([m, fixed], prior: prior) == nil)
+        draft.taskInputs["a"] = "invalid"
+        assert(draft.examSuggestion([m, second]) == nil)
         assert(RemainingPlan(courses: [m], target: 0, protect: true)!.projection == 3)
         print("Passed: weighted GPA limit, finals, project assignments, locked and omitted scores, fixed-rate and cumulative planning.")
     }
