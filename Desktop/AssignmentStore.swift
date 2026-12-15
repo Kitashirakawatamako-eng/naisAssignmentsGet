@@ -262,6 +262,7 @@ final class AssignmentStore: ObservableObject {
     }
 
     func stop() {
+        inbox.stop()
         timer?.invalidate()
         timer = nil
         attachmentCopyJob?.cancel()
@@ -770,11 +771,8 @@ final class AssignmentStore: ObservableObject {
     }
 
     private func configureInbox() {
-        if watchDownloads, (try? FileManager.default.contentsOfDirectory(
-            at: downloadsFolder, includingPropertiesForKeys: nil)) == nil {
-            dropNotice = "Cannot read the Downloads folder. Allow 作业速览 in System Settings → Privacy & Security → Files and Folders, then switch this on again."
-            inbox.setEnabled(false, folder: downloadsFolder)
-            return
+        inbox.onAccessFailure = { [weak self] in
+            self?.dropNotice = "Cannot read the Downloads folder. Allow 作业速览 in System Settings → Privacy & Security → Files and Folders, then switch this on again."
         }
         inbox.onNewFiles = { [weak self] urls in
             guard let self else { return }
