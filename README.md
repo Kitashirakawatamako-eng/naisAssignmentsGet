@@ -52,7 +52,7 @@
 
 新增的「我的速览」和「第二个速览」可分别选择作业截止时间、学期 GPA、课表、下一节或置顶作业。中号组件点「编辑」即可切换，小号组件在 **设置 → 桌面小组件** 切换。同名组件共享选择。两个速览可单独选择跟随主题、薄荷绿、天蓝、淡紫、蜜桃或玫瑰色。选择「置顶作业」后，还可指定全部可见置顶、仅全局、仅当前筛选或单项作业。截止时间只列出未完成且尚未到期的作业，置顶优先，同组按截止时间排序。GPA 小组件显示校宝公布的本学期 GPA。
 
-在 **设置 → 桌面小组件 → 预览小组件** 可先查看当前数据和主题，也可以请求刷新。实际桌面刷新时间由 macOS 决定。设计稿、功能入口及本轮检查步骤见 [设计与验收说明](DESIGN_REVIEW.md)。
+在 **设置 → 桌面小组件** 可查看系统检测到的组件数量。若组件消失或内容不更新，点 **检查并刷新小组件**，应用会检查扩展注册并重新写入当前数据。若系统显示为 0 个，请从桌面的「编辑小组件」重新添加。实际桌面刷新时间由 macOS 决定。设计稿、功能入口及本轮检查步骤见 [设计与验收说明](DESIGN_REVIEW.md)。
 
 在 **成绩** 页可同步当前学期的校宝动态成绩、已发布的任务分数和待评分项目的满分与类别。点开课程可查看考勤、参与度、作业、考试等实际计分类别的权重和成绩，以及该课的绩点换算表。**成绩工具 → 导入校宝成绩采集文件** 支持选择包含校宝原始成绩响应的采集目录。同步和导入只存成绩所需字段。
 
@@ -106,7 +106,7 @@ Answers are saved as Markdown drafts in the app data directory under **AI Homewo
 
 ## Appearance (local version 1.3.0)
 
-Open **Settings → Appearance** to choose your theme and icon. A theme selects its matching icon, which you can change separately. The app restores your chosen Dock icon on launch. Changing the icon in Settings also applies a Finder custom icon. The original icon is preserved in `Desktop/ClassicIcon.icns`.
+Open **Settings → Appearance** to choose your theme and Dock icon. A theme selects its matching icon, which you can change separately. The app restores your chosen Dock icon on launch. Finder uses the bundled icon so theme changes leave the signed app and widget extension intact.
 
 ## Creature themes (local version 1.4.0)
 

@@ -41,7 +41,8 @@
 "Could not load the school login page. Check your connection and reopen the login window." = "学校登录页加载失败。请检查网络后重新打开登录窗口。";
 "Could not open the file or link." = "无法打开文件或链接。";
 "Could not save the to-do list." = "保存待办失败。";
-"Current Class" = "正在上课";
+"Current Class" = "当前课程";
+"Timetable: %@" = "课表，%@";
 "Date not specified" = "日期未注明";
 "Deadline View" = "截止日期视图";
 "Deadline View and deadline filters include all assigned dates." = "按截止日期排序和截止日期筛选会查看全部布置日期。";
@@ -238,7 +239,8 @@
 "Themed background image" = "主题背景图片";
 
 "Icon background" = "图标背景";
-"Could not apply the icon to Finder." = "访达图标更新失败。";
+"Dock icon" = "程序坞图标";
+"Could not apply the Dock icon." = "程序坞图标更新失败。";
 "Turn off for a transparent mascot icon." = "关闭后使用透明底吉祥物图标。";
 
 "Semester grades and goals" = "学期成绩与提分目标";
@@ -396,7 +398,12 @@
 "Right-click your desktop → Edit Widgets → Assignment Overview. Choose Pinned Assignments, Timetable, or Next Class." = "右击桌面 → 编辑小组件 → 作业速览。可添加置顶作业、课表或下一节课。";
 "Hide Preview" = "收起预览";
 "Preview Widgets" = "预览小组件";
-"Refresh Widgets" = "刷新小组件";
+"Check and refresh widgets" = "检查并刷新小组件";
+"Could not verify the widget extension. Reopen the app from Applications and try again." = "无法确认小组件扩展已注册。请从「应用程序」重新打开作业速览后重试。";
+"No widgets are placed. Right-click the desktop, choose Edit Widgets and search for Assignment Overview." = "系统未检测到已添加的组件。右击桌面，选择「编辑小组件」，搜索「作业速览」或「Assignment Overview」。";
+"Refresh requested for %lld widgets. macOS schedules the update." = "已请求刷新 %lld 个组件，实际更新时间由 macOS 决定。";
+"macOS reports %lld widgets in use." = "系统记录了 %lld 个作业速览组件配置。如果桌面仍未显示，请在「编辑小组件」中重新添加。";
+"macOS could not report the current widgets. Try checking again." = "暂时无法获取组件状态，请稍后再检查。";
 "Refresh requested. macOS decides when desktop widgets update." = "已请求刷新，实际更新时间由 macOS 决定。";
 "Pinned Assignments" = "置顶作业";
 "Pin an assignment in the app to see it here." = "在应用中置顶作业，即可在这里查看。";

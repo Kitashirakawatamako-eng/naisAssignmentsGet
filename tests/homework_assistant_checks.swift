@@ -385,6 +385,10 @@ import Foundation
     }
 
     static func checkWidgetAndAttachmentLibrary(in root: URL) throws {
+        let path = "/Applications/作业速览.app/Contents/PlugIns/TimetableWidget.appex"
+        assert(WidgetRegistration.contains(path, in: "  local.spassignments.desktop.timetable(1)\tid\tdate\t" + path + "\n (1 plug-in)"))
+        assert(!WidgetRegistration.contains(path, in: "test\t/tmp" + path))
+        assert(!WidgetRegistration.contains(path, in: "  (no matches)"))
         let when = Beijing.parse("2026-11-20T10:00:00+08:00")!
         let pin = WidgetAssignment(id: "task & review/2", title: "Review notes", subject: "Math", due: when, pending: true)
         let day = Beijing.day(when)
@@ -545,6 +549,12 @@ import Foundation
                                   room: nil, teacher: nil, temporary: false)
         assert(lesson.compactStart(relativeTo: now) == Beijing.shortDay(next) + " 08:00")
         assert(lesson.compactStart(relativeTo: next) == "08:00")
+        let before = next.addingTimeInterval(-600)
+        assert(Timetable.menuSummary(covered: true, current: nil, next: lesson, now: before, chinese: true) == "下节 08:00 Math")
+        assert(Timetable.menuSummary(covered: true, current: nil, next: lesson, now: now, chinese: false) == "Next: Nov 20 08:00 Math")
+        assert(Timetable.menuSummary(covered: true, current: lesson, next: nil, now: next, chinese: true) == "本节 Math")
+        assert(Timetable.menuSummary(covered: true, current: nil, next: nil, now: now, chinese: true) == "暂无课程")
+        assert(Timetable.menuSummary(covered: false, current: nil, next: lesson, now: now, chinese: true) == "课表待更新")
         let preferences = UserDefaults.standard
         let original = preferences.object(forKey: "interfaceLanguage")
         defer { preferences.set(original, forKey: "interfaceLanguage") }

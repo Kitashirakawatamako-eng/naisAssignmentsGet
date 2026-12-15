@@ -275,7 +275,7 @@ private struct AssignmentWidgetView: View {
             Text(Beijing.clock(lesson.startAt))
                 .font(.system(size: size - 0.5, weight: .medium)).monospacedDigit()
                 .foregroundStyle(isNow ? accent : muted)
-            Text(lesson.menuTitle)
+            Text(verbatim: lesson.menuTitle(chinese: entry.chinese))
                 .font(.system(size: size, weight: isNow ? .semibold : .regular))
                 .lineLimit(1)
             if showsRoom, let room = lesson.room, !room.isEmpty {

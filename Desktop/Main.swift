@@ -61,8 +61,12 @@ struct HomeworkApp: App {
                     WidgetContentPicker(slot: slot, store: store)
                     Button("Done") { widgetEditor = nil }.keyboardShortcut(.defaultAction)
                 }.padding(24).frame(minWidth: 320)
+                    .environment(\.locale, Locale(identifier: interfaceLanguage))
             }
-            .sheet(isPresented: $store.settingsOpen) { AssignmentSettings(store: store, assistant: assistant) }
+            .sheet(isPresented: $store.settingsOpen) {
+                AssignmentSettings(store: store, assistant: assistant)
+                    .environment(\.locale, Locale(identifier: interfaceLanguage))
+            }
             .preferredColorScheme(theme == "classic" ? nil : .light)
             .tint(jade)
             .environment(\.locale, Locale(identifier: interfaceLanguage))
@@ -111,18 +115,18 @@ struct HomeworkApp: App {
         .defaultSize(width: 690, height: 580)
         .windowResizability(.contentMinSize)
         MenuBarExtra(isInserted: $showTimetableInMenuBar) {
-            TimetableMenu(store: store).modifier(AppearanceSurface())
+            TimetableMenu(store: store)
                 .environment(\.locale, Locale(identifier: interfaceLanguage))
         } label: {
             TimetableMenuLabel(store: store)
                 .environment(\.locale, Locale(identifier: interfaceLanguage))
-            .onAppear(perform: connect)
+                .onAppear(perform: connect)
         }
         .menuBarExtraStyle(.window)
     }
 
     private func connect() {
-        AppIconChoice.apply(UserDefaults.standard.string(forKey: "appearanceIcon") ?? "bookOtter", updateFinder: false)
+        AppIconChoice.apply(UserDefaults.standard.string(forKey: "appearanceIcon") ?? "bookOtter")
         lifecycle.store = store
         let open = openWindow
         lifecycle.timetablePanel.attach(store: store) { [weak store] in

@@ -244,6 +244,7 @@ final class AssignmentStore: ObservableObject {
 
     func start() {
         if timer == nil {
+            Task { _ = await WidgetRegistration.shared.ensureRegistered() }
             let ticker = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.pulse() }
             }
@@ -555,7 +556,7 @@ final class AssignmentStore: ObservableObject {
         schoolTasks.map { $0.resolvingCompletion(completionOverrides[$0.id]) }
     }
 
-    func publishWidgets() {
+    func publishWidgets(force: Bool = false) {
         guard !loading else { return }
         let pins = pinnedTasks
         var data = WidgetSnapshot(theme: DeskTheme.current.rawValue,
@@ -597,17 +598,17 @@ final class AssignmentStore: ObservableObject {
         }
         data.gpa = widgetGPA()
         let path = WidgetSnapshot.file(in: root)
-        guard let encoded = try? data.encoded(), encoded != publishedWidgetData else { return }
+        guard let encoded = try? data.encoded(), force || encoded != publishedWidgetData else { return }
         do {
-            if publishedWidgetData != nil || (try? Data(contentsOf: path)) != encoded {
+            if force || publishedWidgetData != nil || (try? Data(contentsOf: path)) != encoded {
                 try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                         attributes: [.posixPermissions: 0o700])
                 try encoded.write(to: path, options: .atomic)
                 // The widget extension is sandboxed and may only read the fixed mirror path,
                 // so the active account's snapshot is copied there on every publish.
                 let mirror = Self.widgetMirror
-                try? FileManager.default.createDirectory(at: mirror.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? encoded.write(to: mirror, options: .atomic)
+                try FileManager.default.createDirectory(at: mirror.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try encoded.write(to: mirror, options: .atomic)
                 WidgetCenter.shared.reloadAllTimelines()
             }
             publishedWidgetData = encoded

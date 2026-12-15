@@ -19,16 +19,16 @@ struct SchoolLesson: Codable, Identifiable {
         return date + timeRange + (room.map { " · " + $0 } ?? "")
     }
 
-    var menuTitle: String {
+    func menuTitle(chinese: Bool) -> String {
         let knownNames = [
-            "AP商务与个人理财": "AP Business",
-            "AP环境科学": "AP Environmental Science",
+            "AP商务与个人理财": chinese ? "AP商务" : "AP Business",
+            "AP环境科学": chinese ? "AP环境科学" : "AP Env Sci",
             "周二美国计算机联盟ACSL竞赛": "ACSL",
             "周四ACSL美国计算机联盟竞赛": "ACSL",
-            "高中体育 （羽毛球）": "PE",
+            "高中体育 （羽毛球）": chinese ? "羽毛球" : "PE",
         ]
-        let name = knownNames[title] ?? title
-        return name.count <= 9 ? name : String(name.prefix(8)) + "…"
+        if let name = knownNames[title] { return name }
+        return title.count <= 9 ? title : String(title.prefix(8)) + "…"
     }
 
     func contains(_ time: Date) -> Bool { startAt <= time && time < endAt }
@@ -59,6 +59,19 @@ struct Timetable: Codable {
     func next(after time: Date) -> SchoolLesson? {
         guard covers(time) else { return nil }
         return courses.first { $0.startAt > time }
+    }
+
+    static func menuSummary(covered: Bool, current: SchoolLesson?, next: SchoolLesson?,
+                            now: Date, chinese: Bool) -> String {
+        guard covered else { return chinese ? "课表待更新" : "Timetable not updated" }
+        let first = current.map { (chinese ? "本节 " : "Now: ") + $0.menuTitle(chinese: chinese) }
+        guard let next else {
+            return first ?? (chinese ? "暂无课程" : "No upcoming classes")
+        }
+        let day = Beijing.calendar.isDate(next.startAt, inSameDayAs: now)
+            ? "" : Beijing.shortDay(next.startAt, chinese: chinese) + " "
+        let second = (chinese ? "下节 " : "Next: ") + day + Beijing.clock(next.startAt) + " " + next.menuTitle(chinese: chinese)
+        return first.map { $0 + " · " + second } ?? second
     }
 }
 
