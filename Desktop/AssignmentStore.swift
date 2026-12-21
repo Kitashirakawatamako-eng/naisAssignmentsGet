@@ -388,7 +388,6 @@ final class AssignmentStore: ObservableObject {
     }
 
     func verifyLogin() {
-        guard !requesting else { return }
         settingsIssue = nil
         settingsNotice = nil
         schoolLoginOpen = true

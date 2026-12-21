@@ -540,7 +540,7 @@
 "This attachment contains binary data. Export it as text or PDF first." = "附件中含有无法作为正文读取的二进制数据，请先导出为文本或 PDF。";
 "Extra requirements" = "额外要求";
 "For example: answers only, max three lines each, explain in Chinese." = "例如：只写答案、每题不超过三行、用中文解释思路。";
-"GPA goal planner" = "目标 GPA 规划";
+"GPA goal planner" = "GPA 测算";
 "GPA period" = "目标范围";
 "Semester" = "本学期";
 "Cumulative" = "累计";
@@ -671,7 +671,7 @@
 "Theoretical maximum %@" = "理论满绩 %@";
 "What do I need?" = "期末要考多少";
 "What GPA will I get?" = "按分数估 GPA";
-"Back to tasks and finals" = "返回期末试算";
+"Back to tasks and finals" = "返回成绩推演";
 "More options" = "更多设置";
 "Keep %@" = "保住 %@";
 "Aim for 4.00" = "冲 4.00";
@@ -733,3 +733,4 @@
 "The plan lowers the highest required score first, then reduces other scores while preserving the goal when possible." = "系统先尽量降低最难那科的分数要求，再看其他科还能少考几分。";
 "Try %lld points" = "试试 %lld 分";
 "%@ · Raising only the final cannot increase the current forecast of %@ points." = "%@ 按这组分数预计拿 %@ 绩点。只提高期末分数，绩点不会再升。";
+"Sign In Again" = "重新登录";

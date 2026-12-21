@@ -19,7 +19,10 @@ struct AssignmentWindow: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.circle")
                     Text(issue).frame(maxWidth: .infinity, alignment: .leading)
-                    if store.needsLogin { Button("Login Settings") { store.settingsOpen = true } }
+                    if store.needsLogin {
+                        Button("Sign In Again") { store.verifyLogin() }
+                        Button("Login Settings") { store.settingsOpen = true }
+                    }
                     else if let hint = store.syncRecoveryHint {
                         Text(hint).foregroundStyle(.secondary).monospacedDigit()
                     }
@@ -771,7 +774,6 @@ struct AssignmentSettings: View {
             }
             HStack {
                 Button("School Login Window") { store.verifyLogin() }
-                    .disabled(store.requesting)
                 if store.working == "configure" || store.working == "verify" {
                     ProgressView().controlSize(.small)
                     Text("Verifying…").foregroundStyle(.secondary)
