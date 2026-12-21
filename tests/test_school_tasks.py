@@ -447,6 +447,8 @@ class SyncTests(unittest.TestCase):
 
     def test_auth_and_unknown_response_fail_closed(self):
         with self.assertRaises(app.LoginRequired):
+            with self.assertRaises(app.LoginRequired):
+                app.unwrap({"state": 1010088, "data": ""})
             app.unwrap({"state": 999901, "data": ""})
         with self.assertRaisesRegex(app.SyncError, "权限"):
             app.unwrap({"state": 999902, "data": ""})
