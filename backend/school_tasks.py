@@ -248,6 +248,8 @@ def due_date(value):
 def unwrap(value):
     if not isinstance(value, dict) or "state" not in value:
         raise SyncError("网站返回格式发生变化，已停止同步。")
+    if value["state"] == 1010088:
+        raise LoginRequired("学校要求重新进行安全验证，请在设置中打开学校登录窗口完成验证。")
     if value["state"] in (999901, 999904):
         raise LoginRequired("学校登录已失效。")
     if value["state"] in (999902, 999903):
