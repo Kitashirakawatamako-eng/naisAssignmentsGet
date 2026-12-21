@@ -5,16 +5,19 @@ import PDFKit
 /// Turns attachments into page images so the model reads the page itself, not extracted text.
 /// Long PDFs are split into batches that are sent as separate requests.
 enum PageImages {
-    static let maxPages = 24
-    static let pagesPerBatch = 4
-    static let maxEdge: CGFloat = 1400
+    static let maxPages = 40
+    static let pagesPerBatch = 8
+    static let maxEdge: CGFloat = 2000
 
     enum Item {
         case image(Data, String)
         case text(String)
     }
 
+    private(set) static var truncatedPages = 0
+
     static func prepare(_ files: [URL]) throws -> [Item] {
+        truncatedPages = 0
         var items: [Item] = []
         for file in files {
             let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
@@ -62,9 +65,17 @@ enum PageImages {
     }
 
     private static func pages(of file: URL, limit: Int) throws -> [Item] {
-        guard limit > 0, let document = PDFDocument(url: file) else { return [] }
+        guard let document = PDFDocument(url: file) else { return [] }
+        guard limit > 0 else {
+            truncatedPages += document.pageCount
+            return []
+        }
         var result: [Item] = []
-        for index in 0..<document.pageCount where result.count < limit {
+        for index in 0..<document.pageCount {
+            guard result.count < limit else {
+                truncatedPages += document.pageCount - index
+                break
+            }
             if let page = document.page(at: index), let pageData = render(page) {
                 result.append(.image(pageData, "image/jpeg"))
             }
@@ -126,6 +137,6 @@ enum PageImages {
         image.draw(in: NSRect(origin: .zero, size: target), from: .zero, operation: .copy, fraction: 1)
         resized.unlockFocus()
         guard let tiff = resized.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
-        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.62])
+        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.72])
     }
 }
