@@ -495,11 +495,14 @@ private struct TaskDetail: View {
         .onChange(of: task.isGraded) { _, graded in
             if graded { confirmSubmit = false }
         }
-        .alert("Submit this assignment?", isPresented: $confirmSubmit) {
+        .alert(task.submissionBucket == "submitted" ? "Overwrite this submission?" : "Submit this assignment?",
+               isPresented: $confirmSubmit) {
             Button("Cancel", role: .cancel) {}
-            Button("Submit") { store.submitToSchool(task) }
+            Button(task.submissionBucket == "submitted" ? "Overwrite" : "Submit") { store.submitToSchool(task) }
         } message: {
-            Text("The staged files are uploaded to the school and the task is submitted right away. This cannot be undone from the app.")
+            Text(task.submissionBucket == "submitted"
+                 ? "The files staged here replace the submission already on the school site. The school does not offer a withdraw button."
+                 : "The staged files are uploaded to the school and the task is submitted right away. This cannot be undone from the app.")
         }
     }
 
@@ -551,7 +554,7 @@ private struct TaskDetail: View {
                 if store.submitting {
                     ProgressView().controlSize(.small)
                 }
-                Button("Submit to School") { confirmSubmit = true }
+                Button(task.submissionBucket == "submitted" ? "Resubmit (Overwrite)" : "Submit to School") { confirmSubmit = true }
                     .buttonStyle(.borderedProminent)
                     .disabled(files.isEmpty || store.submitting)
             }

@@ -734,3 +734,7 @@
 "Try %lld points" = "试试 %lld 分";
 "%@ · Raising only the final cannot increase the current forecast of %@ points." = "%@ 按这组分数预计拿 %@ 绩点。只提高期末分数，绩点不会再升。";
 "Sign In Again" = "重新登录";
+"Resubmit (Overwrite)" = "重新提交（覆盖）";
+"Overwrite this submission?" = "覆盖这次提交？";
+"Overwrite" = "覆盖";
+"The files staged here replace the submission already on the school site. The school does not offer a withdraw button." = "暂存的文件会替换学校已收到的提交；学校没有提供撤回按钮。";
