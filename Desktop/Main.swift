@@ -7,9 +7,23 @@ private final class AppLifecycle: NSObject, NSApplicationDelegate {
     weak var store: AssignmentStore?
     let timetablePanel = TimetablePanelController()
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake),
+            name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    @objc private func didWake(_ notification: Notification) {
+        store?.refreshVisiblePage(woke: true)
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        store?.refreshVisiblePage()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         timetablePanel.stop()
         store?.stop()
     }

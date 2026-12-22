@@ -49,6 +49,7 @@ PAGE_SIZE = 60
 PORTAL_PAGE_SIZE = 12
 POLL_SECONDS = 60
 DETAIL_RECHECK = timedelta(minutes=30)
+DETAIL_BATCH = 8
 SEMESTER_RECHECK_SECONDS = 1800
 READ_TIMEOUT = 15
 RECOVERY_DELAYS = (15, 30, 60, 120, 240, 300)
@@ -710,18 +711,31 @@ def sync(client, root=ROOT, now=None, *, semester=None, refresh_details=False, d
         pending_details = {task["id"] for task in (previous_tasks or []) if task.get("detail_pending")}
         tasks, changes, warnings = [], [], []
 
-        def fetch_detail(row):
+        # Many cached details expire together after sleep. Spread routine checks
+        # across polls without delaying new, changed, failed or manually requested rows.
+        cached_details = {}
+        expired = []
+        for row in rows:
             ident = str(row["id"])
             path = root / "data/tasks" / fingerprint(ident)[:24] / "source.json"
             archived = load_json(path, {})
-            if row.get("sourceType") == 2:
-                return archived, {}, None, None
             checked = due_date(archived.get("detail_checked_at"))
             if checked is None and archived:
                 checked = datetime.fromtimestamp(path.stat().st_mtime, TZ)
+            reusable = (not refresh_details and ident not in pending_details and row.get("sourceType") != 2
+                        and isinstance(archived.get("detail"), dict) and archived.get("list") == row and checked is not None)
+            cached_details[ident] = (archived, checked, reusable)
+            if reusable and now >= checked + DETAIL_RECHECK:
+                expired.append((checked, ident))
+        recheck = {ident for _, ident in sorted(expired)[:DETAIL_BATCH]}
+
+        def fetch_detail(row):
+            ident = str(row["id"])
+            archived, checked, reusable = cached_details[ident]
+            if row.get("sourceType") == 2:
+                return archived, {}, None, None
             cached = archived.get("detail")
-            use_cache = not refresh_details and ident not in pending_details
-            if use_cache and isinstance(cached, dict) and archived.get("list") == row and checked and now < checked + DETAIL_RECHECK:
+            if reusable and ident not in recheck:
                 return archived, cached, checked, None
             try:
                 result = client.get("/api/LearningTask/GetDetail", learningTaskId=row["id"])

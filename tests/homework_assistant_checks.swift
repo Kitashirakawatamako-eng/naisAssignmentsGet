@@ -45,8 +45,9 @@ import Foundation
         assert(attachment["type"] as? String == "image")
         assert(attachment["mime_type"] as? String == "image/jpeg")
         assert(Data(base64Encoded: attachment["data"] as! String) == Data([1,2,3]))
-        let pages = (0..<9).map { _ in PageImages.Item.image(Data([1]), "image/jpeg") }
-        assert(PageImages.batches(pages).map(\.count) == [4, 4, 3])
+        let size = PageImages.pagesPerBatch
+        let pages = (0..<(2 * size + 1)).map { _ in PageImages.Item.image(Data([1]), "image/jpeg") }
+        assert(PageImages.batches(pages).map(\.count) == [size, size, 3])
         for (name, data) in [("questions.zip", Data([1,2])), ("broken.docx", Data([1,2])), ("huge.pdf", Data(repeating:0, count:10_000_001))] {
             let bad = dir.appendingPathComponent(name); try data.write(to: bad)
             do { _ = try HomeworkAIRequest.content(title:"T",subject:"S",instructions:"I",files:[bad]); fatalError("Invalid file accepted") } catch is AssistantError {}
@@ -415,6 +416,38 @@ import Foundation
         assert(saved.slots?["2"]?.count == 0 && saved.slots?["2"]?.color == "lavender")
         assert(saved.preferredContent == "deadlines" && saved.secondContent == "gpa")
         assert(saved.deadlines?.first?.id == pin.id && saved.gpa?.schoolValue == "3.65")
+
+        func simulated(_ lessons: [SchoolLesson]) -> WidgetSnapshot {
+            let schedule = Timetable(checkedAt: when.addingTimeInterval(300), startDay: day, endDay: day, courses: lessons)
+            return WidgetSnapshot(theme: saved.theme, language: saved.language, timetable: schedule,
+                                  pins: saved.pins, pinCount: saved.pinCount, deadlines: saved.deadlines,
+                                  gpa: saved.gpa, preferredContent: saved.preferredContent,
+                                  secondContent: saved.secondContent, slots: saved.slots)
+        }
+        var updated = simulated([])
+        assert(updated.changedKinds(since: saved).isEmpty)
+        updated.gpa = WidgetGPA(schoolValue: "3.75", checkedAt: when)
+        assert(updated.changedKinds(since: saved) == ["OverviewSlot2"])
+        let lesson = SchoolLesson(id: "lesson", title: "Quiz", startAt: when, endAt: when.addingTimeInterval(600),
+                                  room: nil, teacher: nil, temporary: true)
+        let latestGPA = updated.gpa
+        updated = simulated([lesson])
+        updated.gpa = latestGPA
+        updated.preferredContent = "nextClass"
+        assert(updated.changedKinds(since: saved) == ["OverviewSlot1", "OverviewSlot2", "TimetableWidget", "NextClassWidget"])
+        let start = when.addingTimeInterval(-60)
+        let dates = updated.timelineDates(from: start, schedule: true, items: [])
+        assert(dates.prefix(3) == [start, when, lesson.endAt] && Beijing.clock(dates.last!) == "00:00")
+        assert(updated.timelineDates(from: start, schedule: false, items: [pin]).contains(when))
+        let local = WidgetSnapshot.file(in: root.appendingPathComponent("account"))
+        let mirror = WidgetSnapshot.file(in: root.appendingPathComponent("shared"))
+        let encoded = try updated.encoded()
+        _ = try WidgetSnapshot.publish(encoded, account: local, mirror: mirror)
+        try saved.encoded().write(to: mirror)
+        let repaired = try WidgetSnapshot.publish(encoded, account: local, mirror: mirror)
+        let mirrored = try WidgetSnapshot.decode(from: Data(contentsOf: mirror))
+        assert(repaired && mirrored.gpa?.checkedAt == when && mirrored.gpa?.schoolValue == "3.75")
+        print("Passed: targeted widget refresh, class and deadline boundaries, and stale mirror repair.")
 
         let files = FileManager.default
         let filenames = ["data/tasks/sample/one/notes.txt", "data/tasks/sample/two/notes.txt"]

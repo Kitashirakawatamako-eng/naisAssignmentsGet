@@ -32,7 +32,7 @@
 "Automatic Sync Paused" = "实时同步已暂停";
 "Automatic login is enabled." = "自动登录已启用。";
 "Cancel" = "取消";
-"Checks for assignments every minute on weekdays from 08:00 to 20:00. The timetable refreshes every 30 minutes. Times use China Standard Time." = "工作日 08:00–20:00 每分钟检查作业。课表每 30 分钟更新，时间按北京时间。";
+"Weekdays 08:00–20:00 Beijing time: assignments every minute, timetable every 5 minutes, grades every 15 minutes. Outside these hours: timetable every 30 minutes and grades hourly. Opening either page checks for updates." = "北京时间工作日 08:00–20:00，作业每分钟、课表每 5 分钟、成绩每 15 分钟检查一次。其他时段课表每半小时、成绩每小时检查一次。打开课表或成绩页也会检查更新。";
 "China Standard Time" = "北京时间";
 "Clear Search" = "清空搜索";
 "Click Sync Now to fetch your school assignments." = "点「立即同步」读取学校任务。";

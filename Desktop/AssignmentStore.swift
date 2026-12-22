@@ -52,6 +52,7 @@ final class AssignmentStore: ObservableObject {
         didSet {
             if let saved = try? JSONEncoder().encode(filters) { defaults.set(saved, forKey: "filters") }
             keepSelection()
+            publishWidgets()
         }
     }
     @Published var automatic: Bool {
@@ -95,7 +96,9 @@ final class AssignmentStore: ObservableObject {
     @Published var selectedID: String?
     @Published var settingsOpen = false
     @Published var schoolLoginOpen = false
-    @Published var page: DeskPage = .assignments
+    @Published var page: DeskPage = .assignments {
+        didSet { if page != oldValue { refreshVisiblePage() } }
+    }
     @Published private(set) var loading = true
     @Published private(set) var working: String?
     @Published private(set) var requesting = false
@@ -125,6 +128,8 @@ final class AssignmentStore: ObservableObject {
     private var requestedAction: String?
     private var reconnectAt = Date.distantPast
     private var publishedWidgetData: Data?
+    private var nextMirrorCheck = Date.distantPast
+    private var pendingFocus: String?
     private var pendingWidgetAssignment: String?
     private var linkedAssignmentID: String?
     private var attachmentCopyJob: Task<Void, Never>?
@@ -196,12 +201,14 @@ final class AssignmentStore: ObservableObject {
         case .filtered: filterPins.insert(id)
         }
         keepSelection()
+        publishWidgets()
     }
 
     func unpin(_ id: String) {
         globalPins.remove(id)
         filterPins.remove(id)
         keepSelection()
+        publishWidgets()
     }
 
     var needsSetup: Bool { !loading && !snapshot.hasSession && !snapshot.autoLogin }
@@ -277,6 +284,20 @@ final class AssignmentStore: ObservableObject {
         input = nil
     }
 
+    func refreshVisiblePage(woke: Bool = false) {
+        guard timer != nil else { return }
+        if woke {
+            nextMirrorCheck = .distantPast
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        switch page {
+        case .grades: pendingFocus = "grades"
+        case .timetable: pendingFocus = "timetable"
+        case .assignments: pendingFocus = nil
+        }
+        pulse()
+    }
+
     func pulse() {
         now = Date()
         if !loading { assistant.update(snapshot.tasks) }
@@ -290,8 +311,11 @@ final class AssignmentStore: ObservableObject {
                     reconnectAt = now.addingTimeInterval(30)
                 }
             }
-            send(["action": "poll", "automatic": automatic && !loading && !needsSetup,
-                  "language": defaults.string(forKey: "interfaceLanguage") ?? "zh-Hans"])
+            let canRefresh = automatic && !loading && !needsSetup
+            if send(["action": "poll", "automatic": canRefresh, "focus": pendingFocus ?? "",
+                     "language": defaults.string(forKey: "interfaceLanguage") ?? "zh-Hans"]), canRefresh {
+                pendingFocus = nil
+            }
         }
     }
 
@@ -597,20 +621,22 @@ final class AssignmentStore: ObservableObject {
         }
         data.gpa = widgetGPA()
         let path = WidgetSnapshot.file(in: root)
-        guard let encoded = try? data.encoded(), force || encoded != publishedWidgetData else { return }
+        guard let encoded = try? data.encoded() else { return }
+        let changed = encoded != publishedWidgetData
+        guard force || changed || now >= nextMirrorCheck else { return }
         do {
-            if force || publishedWidgetData != nil || (try? Data(contentsOf: path)) != encoded {
-                try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                                        attributes: [.posixPermissions: 0o700])
-                try encoded.write(to: path, options: .atomic)
-                // The widget extension is sandboxed and may only read the fixed mirror path,
-                // so the active account's snapshot is copied there on every publish.
-                let mirror = Self.widgetMirror
-                try FileManager.default.createDirectory(at: mirror.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try encoded.write(to: mirror, options: .atomic)
+            let mirror = Self.widgetMirror
+            let repaired = try WidgetSnapshot.publish(encoded, account: path, mirror: mirror)
+            if !force, let previous = publishedWidgetData, !repaired,
+               let old = try? WidgetSnapshot.decode(from: previous) {
+                for kind in data.changedKinds(since: old) {
+                    WidgetCenter.shared.reloadTimelines(ofKind: kind)
+                }
+            } else {
                 WidgetCenter.shared.reloadAllTimelines()
             }
             publishedWidgetData = encoded
+            nextMirrorCheck = now.addingTimeInterval(60)
         } catch {
             // Keep the last readable widget snapshot and retry on the next pulse.
         }
@@ -791,7 +817,9 @@ final class AssignmentStore: ObservableObject {
     }
 
     private func widgetGPA() -> WidgetGPA {
-        WidgetGPA(schoolValue: snapshot.gradeBook?.schoolGpa)
+        let book = snapshot.gradeBook
+        return WidgetGPA(schoolValue: book?.schoolGpa,
+                         checkedAt: Beijing.parse(book?.dynamic?.checkedAt ?? book?.checkedAt))
     }
 
     private func showError(_ text: String, detail: String?) {
@@ -932,8 +960,12 @@ final class AssignmentStore: ObservableObject {
             updateAttachmentLibrary()
         case "working":
             working = event.operation
+            if working == "grades" {
+                gradeIssue = nil
+                gradePhase = .summary
+            }
         case "grade-progress":
-            guard requestedAction == "grades" else { return }
+            guard working == "grades" else { return }
             switch event.stage {
             case "records": gradePhase = .records
             case "projects": gradePhase = .projects
