@@ -741,7 +741,7 @@ struct AssignmentSettings: View {
             Divider()
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Automatic Sync", isOn: $store.automatic).toggleStyle(.switch)
-                Text("Checks for assignments every minute on weekdays from 08:00 to 20:00. The timetable refreshes every 30 minutes. Times use China Standard Time.")
+                Text("Weekdays 08:00–20:00 Beijing time: assignments every minute, timetable every 5 minutes, grades every 15 minutes. Outside these hours: timetable every 30 minutes and grades hourly. Opening either page checks for updates.")
                     .foregroundStyle(.secondary).font(.callout)
             }
             Divider()

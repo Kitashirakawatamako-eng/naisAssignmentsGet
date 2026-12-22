@@ -1,4 +1,5 @@
 """Local JSON pipe between the Mac app and the existing school sync engine."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import json
 import os
@@ -14,6 +15,13 @@ from task_records import flag, number, pending_maximum, project_name, published_
 
 GRADE_FILE = "data/semester-grades.json"
 GRADE_STATUS_FILE = "data/semester-grades-status.json"
+GRADE_REFRESH_SECONDS = 15 * 60
+FOCUS_REFRESH_SECONDS = 60
+
+
+def stale(checked, now, interval):
+    # Wall time includes Mac sleep. Monotonic deadlines below are for retries only.
+    return checked is None or not 0 <= (now - checked).total_seconds() < interval
 
 
 def grade_label(grade):
@@ -40,18 +48,18 @@ def grade_semester(client, now):
     return semester, start, end
 
 
-def semester_grades(client, now, root=None, progress=None):
+def semester_grades(client, now, root=None, progress=None, *, detail_budget=30):
     semester, start, end = grade_semester(client, now)
     rows = school.collect_term_rows(client, semester, start.date().isoformat(), end.date().isoformat())
     grades = normalize_term_grades(rows, semester, start, end, now)
     if root is not None and grades["ungraded"]:
         if progress:
             progress("projects")
-        attach_projects(client, root, grades)
+        attach_projects(client, root, grades, detail_budget)
     return grades
 
 
-def attach_projects(client, root, grades):
+def attach_projects(client, root, grades, budget=30):
     # Task type and grade category can differ. Prefer the teacher's assignment.
     try:
         old = school.load_json(root / GRADE_FILE, {})
@@ -60,7 +68,6 @@ def attach_projects(client, root, grades):
     previous = old.get("ungraded") if isinstance(old, dict) and old.get("semester_id") == grades["semester_id"] else None
     known = {item.get("id"): item.get("project") for item in previous if isinstance(item, dict)
              and isinstance(item.get("project"), str)} if isinstance(previous, list) else {}
-    budget = 30
     for item in grades["ungraded"]:
         ident = item["id"]
         try:
@@ -310,6 +317,14 @@ class DesktopBackend:
         self.next_timetable = 0.0
         self.timetable_login_block = None
         self.timetable_failures = 0
+        self.next_grades = 0.0
+        self.grade_login_block = None
+        self.grade_failures = 0
+        self.last_grades = None
+        self.last_timetable = None
+        self.timetable_week = None
+        self.score_signature = None
+        self.grades_changed = False
         now = datetime.now(school.TZ)
         try:
             status = school.load_json(self.root / "data/status.json", {})
@@ -320,13 +335,6 @@ class DesktopBackend:
             self.next_check = time.monotonic() + max(0, (retry_at - now).total_seconds())
             if status.get("server_wait"):
                 self.rate_limit_until = self.next_check
-        timetable = load_timetable(self.root)
-        if timetable is not None:
-            checked = school.due_date(timetable.get("checked_at"))
-            if checked and timetable.get("start_day") == week_start(now.date()).isoformat():
-                age = (now - checked).total_seconds()
-                if 0 <= age < REFRESH_SECONDS:
-                    self.next_timetable = time.monotonic() + REFRESH_SECONDS - age
 
     def update_snapshot(self):
         paths = ("reports/latest.json", "data/status.json", "data/state.json",
@@ -340,7 +348,20 @@ class DesktopBackend:
             except FileNotFoundError:
                 stamp.append(None)
         if stamp != self.cached_stamp:
-            emit("snapshot", data=snapshot(self.root, self.model_dir))
+            data = snapshot(self.root, self.model_dir)
+            timetable = data.get("timetable") or {}
+            self.last_timetable = school.due_date(timetable.get("checked_at"))
+            self.timetable_week = timetable.get("start_day")
+            book = data["grade_book"]
+            summary = school.due_date((book.get("dynamic") or {}).get("checked_at"))
+            records = school.due_date(book.get("checked_at"))
+            self.last_grades = min(summary, records) if summary and records else None
+            scores = {row["id"]: (row.get("score"), row.get("total"), row.get("level"), row.get("exempt"))
+                      for row in book["records"]}
+            if self.score_signature is not None and self.score_signature != scores:
+                self.grades_changed = True
+            self.score_signature = scores
+            emit("snapshot", data=data)
             self.cached_stamp = stamp
 
     def should_poll(self, now):
@@ -348,10 +369,21 @@ class DesktopBackend:
             return False
         return self.login_block is None or self.login_block != (school.session_stamp(),)
 
-    def timetable_due(self):
+    def timetable_due(self, now, focused):
         if time.monotonic() < max(self.next_timetable, self.rate_limit_until):
             return False
-        return self.timetable_login_block != (school.session_stamp(),)
+        interval = FOCUS_REFRESH_SECONDS if focused else (5 * 60 if school.check_slot(now) else REFRESH_SECONDS)
+        return (self.timetable_login_block != (school.session_stamp(),) and
+                (self.timetable_week != week_start(now.date()).isoformat() or
+                 stale(self.last_timetable, now, interval)))
+
+    def grades_due(self, now, focused):
+        if time.monotonic() < max(self.next_grades, self.rate_limit_until):
+            return False
+        interval = GRADE_REFRESH_SECONDS if school.check_slot(now) else 60 * 60
+        if focused or self.grades_changed:
+            interval = FOCUS_REFRESH_SECONDS
+        return self.grade_login_block != (school.session_stamp(),) and stale(self.last_grades, now, interval)
 
     def wait_for_server(self, exc):
         cached_until = self.session.client.rate_limit_until if self.session.client else 0.0
@@ -363,19 +395,29 @@ class DesktopBackend:
             ident = semester["id"]
             data = semester_summary(client, ident, now)
             previous = school.load_json(self.root / DYNAMIC_FILE, {})
-            try:
-                for course in data["courses"]:
-                    try:
-                        course["categories"] = course_categories(client, ident, course)
-                    except (school.RateLimited, school.LoginRequired):
-                        raise
-                    except school.TemporarySyncError:
-                        break
-                    except (school.SyncError, ValueError, TypeError, KeyError):
-                        continue
-            finally:
-                retain_category_history(self.root, previous, data)
-                school.save_json(self.root / DYNAMIC_FILE, data)
+            def read_categories(course):
+                try:
+                    course["categories"] = course_categories(client, ident, course)
+                except (school.RateLimited, school.LoginRequired, school.TemporarySyncError):
+                    # An interrupted read must not replace an intact set of categories.
+                    raise
+                except (school.SyncError, ValueError, TypeError, KeyError):
+                    return
+
+            # Keep read-only requests bounded. Don't enqueue another batch after
+            # a timeout, login challenge or Retry-After from the school.
+            courses = data["courses"]
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                for start in range(0, len(courses), 3):
+                    futures = [pool.submit(read_categories, course) for course in courses[start:start + 3]]
+                    failures = [error for f in futures if (error := f.exception()) is not None]
+                    if failures:
+                        limited = [e for e in failures if isinstance(e, school.RateLimited)]
+                        if limited:
+                            raise max(limited, key=lambda e: e.retry_after)
+                        raise failures[0]
+            retain_category_history(self.root, previous, data)
+            school.save_json(self.root / DYNAMIC_FILE, data)
             if any("categories" not in course for course in data["courses"]):
                 return "校宝部分课程的评估项目暂不可用。"
             return None
@@ -392,6 +434,46 @@ class DesktopBackend:
             issue = "校宝动态成绩暂时无法读取，已保留上次结果。"
         finally:
             school.save_json(self.root / DYNAMIC_STATUS_FILE, {"attempted_at": now.isoformat(), "error": issue})
+        return issue
+
+    def synchronize_grades(self, now, *, manual):
+        started = time.monotonic()
+        if started < self.rate_limit_until:
+            raise school.RateLimited(self.rate_limit_until - started)
+        emit("working", operation="grades")
+        try:
+            with school.lock(self.root, "grades"):
+                issue = self.synchronize_dynamic_grades(now)
+                # Publish the GPA without waiting for all the pages of task scores.
+                self.update_snapshot()
+
+                def progress(stage):
+                    emit("grade-progress", operation="grades", stage=stage)
+                progress("records")
+                grades = school.check_with_login(lambda client: semester_grades(
+                    client, now, self.root, progress, detail_budget=30 if manual else 3))
+                school.save_json(self.root / GRADE_FILE, grades)
+        except school.RateLimited as exc:
+            self.wait_for_server(exc)
+            raise
+        except school.LoginRequired:
+            self.grade_login_block = (school.session_stamp(),)
+            raise
+        except (school.SyncError, OSError, ValueError, KeyError, TypeError):
+            self.defer_grades()
+            raise
+        else:
+            self.grade_login_block = None
+            if issue:
+                self.defer_grades()
+            else:
+                self.grade_failures = 0
+                self.next_grades = 0.0
+
+    def defer_grades(self):
+        self.grade_failures += 1
+        self.next_grades = time.monotonic() + min(900, 60 * 2 ** min(self.grade_failures - 1, 4))
+        self.grades_changed = True
 
     def synchronize_timetable(self, now):
         started = time.monotonic()
@@ -421,7 +503,7 @@ class DesktopBackend:
         else:
             self.timetable_login_block = None
             self.timetable_failures = 0
-            self.next_timetable = time.monotonic() + REFRESH_SECONDS
+            self.next_timetable = 0.0
 
     def synchronize(self, now, *, manual):
         started = time.monotonic()
@@ -473,37 +555,34 @@ class DesktopBackend:
                     self.model_dir = self.model_dir.with_name("zh-en" if language == "en" else "en-zh")
                 self.update_snapshot()
                 if request.get("automatic"):
-                    timetable_due = self.timetable_due()
-                    if self.should_poll(now) and (self.failures or not timetable_due):
+                    focus = request.get("focus")
+                    timetable_due = self.timetable_due(now, focus == "timetable")
+                    grades_due = self.grades_due(now, focus == "grades")
+                    if focus == "grades" and grades_due:
+                        operation = "grades"
+                    elif timetable_due:
+                        operation = "timetable"
+                    elif grades_due and (self.last_grades or self.grades_changed):
+                        operation = "grades"
+                    elif self.should_poll(now):
                         operation = "sync"
                         try:
                             with school.lock(self.root, "watch"):
                                 self.synchronize(now, manual=False)
                         except school.SyncBusy:
                             self.next_check = time.monotonic() + 5
-                    elif timetable_due:
-                        operation = "timetable"
+                    elif grades_due:
+                        operation = "grades"
+                    if operation == "timetable":
                         self.synchronize_timetable(now)
+                    elif operation == "grades":
+                        self.synchronize_grades(now, manual=False)
             elif action == "sync":
                 self.synchronize(now, manual=True)
             elif action == "timetable":
                 self.synchronize_timetable(now)
             elif action == "grades":
-                started = time.monotonic()
-                if started < self.rate_limit_until:
-                    raise school.RateLimited(self.rate_limit_until - started)
-                emit("working", operation="grades")
-                try:
-                    with school.lock(self.root, "grades"):
-                        self.synchronize_dynamic_grades(now)
-                        def progress(stage):
-                            emit("grade-progress", operation="grades", stage=stage)
-                        progress("records")
-                        grades = school.check_with_login(lambda client: semester_grades(client, now, self.root, progress))
-                        school.save_json(self.root / GRADE_FILE, grades)
-                except school.RateLimited as exc:
-                    self.wait_for_server(exc)
-                    raise
+                self.synchronize_grades(now, manual=True)
             elif action == "import-grade-dump":
                 emit("working", operation=action)
                 with school.lock(self.root, "grades"):
@@ -539,16 +618,18 @@ class DesktopBackend:
                 emit("working", operation="configure")
                 school.configure_auto_login(request["name"], request.pop("password"))
                 self.next_timetable = 0.0
+                self.next_grades = 0.0
             elif action == "verify":
                 emit("working", operation="verify")
                 school.accept_browser_session(request.pop("cookies", []))
                 self.next_timetable = 0.0
+                self.next_grades = 0.0
         except school.SyncError as exc:
             error = desktop_error(str(exc))
             requires_login = isinstance(exc, school.LoginRequired)
         except ImportError:
             error = "本地运行组件缺失，请重新运行安装。"
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError):
             error = "本地数据或同步环境暂时无法读取。"
         finally:
             if operation == "grades":
@@ -558,6 +639,8 @@ class DesktopBackend:
                     error = error or "无法写入成绩同步状态。"
             try:
                 self.update_snapshot()
+                if operation in ("grades", "import-grade-dump") and not error and not self.grade_failures:
+                    self.grades_changed = False
             except (OSError, ValueError, KeyError):
                 error = error or "暂时无法读取本地作业记录。"
             emit("finished", operation=operation, error=error, requires_login=requires_login)

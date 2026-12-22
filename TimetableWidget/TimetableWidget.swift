@@ -70,27 +70,15 @@ private struct WidgetProvider: TimelineProvider {
         let now = Date()
         let showSchedule = page == .timetable || page == .nextClass
         let entry = WidgetEntry(date: now, data: data, page: page)
-        guard data != nil, !showSchedule || entry.hasSchedule else {
+        guard let data, !showSchedule || entry.hasSchedule else {
             return Timeline(entries: [entry], policy: .after(now.addingTimeInterval(15 * 60)))
         }
-        let horizon = now.addingTimeInterval(24 * 60 * 60)
-        var dates = Set([now])
-        if showSchedule {
-            for course in data?.timetable?.courses ?? [] {
-                for boundary in [course.startAt, course.endAt] where boundary > now && boundary < horizon {
-                    dates.insert(boundary)
-                }
-            }
-        } else {
-            for pin in (page == .deadlines ? data?.deadlines : data?.pins) ?? [] where pin.pending {
-                if let due = pin.due, due > now, due < horizon { dates.insert(due) }
-            }
-        }
-        if let midnight = Beijing.calendar.dateInterval(of: .day, for: now)?.end {
-            dates.insert(midnight)
-        }
-        let entries = dates.sorted().map { WidgetEntry(date: $0, data: data, page: page) }
-        return Timeline(entries: entries, policy: .after(horizon))
+        let pins = slot.flatMap { data.slots?[String($0)]?.pins } ?? data.pins
+        let items = page == .deadlines ? data.deadlines ?? [] : (page == .pins ? pins : [])
+        let dates = data.timelineDates(from: now, schedule: showSchedule, items: items)
+        let entries = dates.map { WidgetEntry(date: $0, data: data, page: page) }
+        // Precompute a day of boundaries, but re-read the mirror if a push was missed.
+        return Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60)))
     }
 
     func readData() -> WidgetSnapshot? {
@@ -175,6 +163,11 @@ private struct AssignmentWidgetView: View {
                 if let value = entry.data?.gpa?.schoolValue {
                     Text(verbatim: value).font(.largeTitle.bold()).privacySensitive()
                     Text("SchoolPal GPA").font(.caption)
+                    if let checked = entry.data?.gpa?.checkedAt {
+                        let time = Beijing.dueLabel(checked, relativeTo: entry.date, chinese: entry.chinese)
+                        Text(verbatim: (entry.chinese ? "更新于 " : "Updated ") + time)
+                            .font(.caption2).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.75)
+                    }
                 } else {
                     empty("GPA Unavailable", hint: "Open Grades and sync semester scores.")
                 }

@@ -109,6 +109,91 @@ class FakeClient:
         raise app.SyncError("测试下载失败")
 
 
+class AutomaticRefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(app, "ROOT", self.root))
+        self.enterContext(patch.object(app, "AttachmentWorker"))
+        self.events = self.enterContext(patch.object(desktop_bridge, "emit"))
+        self.clock = self.enterContext(patch.object(desktop_bridge, "datetime", wraps=datetime))
+        self.clock.now.return_value = NOW
+        self.client = FakeClient()
+        self.enterContext(patch.object(app, "check_with_login", side_effect=lambda read, *_: read(self.client)))
+        self.enterContext(patch.object(desktop_bridge, "read_timetable", side_effect=lambda _, now: {
+            "checked_at": now.isoformat(), "start_day": desktop_bridge.week_start(now.date()).isoformat(),
+            "end_day": (now.date() + timedelta(days=7)).isoformat(), "courses": []}))
+        self.service = desktop_bridge.DesktopBackend()
+        self.service.next_check = float("inf")
+
+    def poll(self, seconds, focus="", automatic=True):
+        self.clock.now.return_value = NOW + timedelta(seconds=seconds)
+        self.service.handle({"action": "poll", "automatic": automatic, "focus": focus})
+        return self.events.call_args.kwargs["operation"]
+
+    def test_sleep_focus_and_automatic_switch(self):
+        self.assertEqual(self.poll(0, "grades", False), "poll")
+        self.assertEqual(self.poll(0), "timetable")
+        self.assertEqual(self.poll(0), "grades")
+        self.assertEqual(self.poll(59, "grades"), "poll")
+        self.assertEqual(self.poll(60, "grades"), "grades")
+        self.assertEqual(self.poll(60, "timetable"), "timetable")
+        self.assertEqual(self.poll(359), "poll")
+        self.assertEqual(self.poll(360), "timetable")
+        self.assertEqual(self.poll(960), "timetable")
+        self.assertEqual(self.poll(960), "grades")
+        self.assertEqual(self.poll(961), "poll")
+        # The wall clock advances even if the process was asleep the whole time.
+        self.assertEqual(self.poll(36000, "grades"), "grades")
+        self.assertEqual(self.poll(36000), "timetable")
+        self.assertEqual(self.poll(37800), "timetable")
+        self.assertEqual(self.poll(37801), "poll")
+        self.assertEqual(self.poll(39600, "grades"), "grades")
+
+    def test_score_change_advances_dynamic_refresh(self):
+        self.assertEqual(self.poll(0, "grades"), "grades")
+        self.assertEqual(self.poll(0), "timetable")
+        app.save_json(self.root / "data/state.json", {"semester_id": "s1", "tasks": {
+            "new": {"last_seen": (NOW + timedelta(seconds=10)).isoformat(),
+                    "task": {"subject": "Test", "title": "Quiz", "grade": {"score": "7", "total": "8"}}}}})
+        self.assertEqual(self.poll(10), "poll")
+        self.assertEqual(self.poll(60), "grades")
+        self.assertEqual(self.poll(120), "poll")
+
+    def test_interrupted_categories_preserve_cache_and_back_off(self):
+        self.assertEqual(self.poll(0, "grades"), "grades")
+        self.assertEqual(self.poll(0), "timetable")
+        cache = self.root / desktop_bridge.DYNAMIC_FILE
+        before = cache.read_bytes()
+        with patch.object(desktop_bridge, "course_categories", side_effect=app.TemporarySyncError("offline")):
+            self.assertEqual(self.poll(65, "grades"), "grades")
+        self.assertEqual(cache.read_bytes(), before)
+        self.assertEqual(self.poll(130, "grades"), "poll")
+        self.service.next_grades = 0
+        self.assertEqual(self.poll(131), "grades")
+        self.assertNotEqual(cache.read_bytes(), before)
+        self.assertIsNone(desktop_bridge.grade_snapshot(self.root, {}, {})["dynamic_issue"])
+
+    def test_login_and_rate_limit_apply_to_focused_checks(self):
+        with patch.object(app, "session_stamp", return_value=1), \
+                patch.object(app, "check_with_login", side_effect=app.LoginRequired("expired")):
+            self.assertEqual(self.poll(0, "grades"), "grades")
+            self.assertFalse(self.service.grades_due(NOW, True))
+        with patch.object(app, "session_stamp", return_value=2), \
+                patch.object(app, "check_with_login", side_effect=app.RateLimited(120)):
+            self.assertEqual(self.poll(1, "grades"), "grades")
+            self.assertEqual(self.poll(2, "timetable"), "poll")
+            self.assertEqual(self.poll(3, "grades"), "poll")
+
+    def test_category_rate_limit_stops_next_batch(self):
+        summary = {"semester_id": "s1", "courses": [{"id": str(i)} for i in range(7)]}
+        with patch.object(desktop_bridge, "semester_summary", return_value=summary), \
+                patch.object(desktop_bridge, "course_categories", side_effect=app.RateLimited(90)) as reads:
+            self.assertEqual(self.poll(0, "grades"), "grades")
+            self.assertLessEqual(reads.call_count, 3)
+            self.assertGreater(self.service.rate_limit_until, app.time.monotonic())
+            self.assertFalse((self.root / desktop_bridge.DYNAMIC_FILE).exists())
+
+
 class SyncTests(unittest.TestCase):
     def test_grades_progress_reports_task_list_and_category_matching(self):
         client = FakeClient([dict(id="a", scoreType=1, totalScore=10, learningTaskState=3)])
@@ -706,6 +791,21 @@ class SyncTests(unittest.TestCase):
             result = app.sync(client, root, NOW.replace(minute=31))
             self.assertEqual(result["changes"], 1)
             self.assertIn("做第 7 题", Path(result["report"]).read_text())
+
+    def test_expired_details_rotate_but_changed_rows_do_not_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, client = Path(tmp), FakeClient()
+            client.rows = [dict(client.rows[0], id=str(i)) for i in range(app.DETAIL_BATCH + 3)]
+            app.sync(client, root, NOW, write_html=False)
+            client.detail_requests.clear()
+            client.rows[-1]["name"] = "changed"
+            client.rows.append(dict(client.rows[0], id="new"))
+            app.sync(client, root, NOW + timedelta(minutes=31), write_html=False)
+            self.assertEqual(len(client.detail_requests), app.DETAIL_BATCH + 2)
+            self.assertIn(client.rows[-2]["id"], client.detail_requests)
+            self.assertIn("new", client.detail_requests)
+            app.sync(client, root, NOW + timedelta(minutes=32), write_html=False)
+            self.assertCountEqual(client.detail_requests, [row["id"] for row in client.rows])
 
     def test_failed_detail_is_retried_before_its_cache_expires(self):
         with tempfile.TemporaryDirectory() as tmp:

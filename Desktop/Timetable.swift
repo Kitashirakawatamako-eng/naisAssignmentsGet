@@ -1,6 +1,6 @@
 import Foundation
 
-struct SchoolLesson: Codable, Identifiable {
+struct SchoolLesson: Codable, Identifiable, Equatable {
     let id, title: String
     let startAt, endAt: Date
     let room, teacher: String?
