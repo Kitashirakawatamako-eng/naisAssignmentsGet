@@ -34,7 +34,9 @@
 
 ## 在应用内读 Markdown
 
-在 **AI 助手 → 打开 Markdown…** 或按 **⌘O**，可一次选择多份文件。新生成的草稿会自动打开，点「已保存草稿」里的文件也能继续阅读。每份文档有独立的标签页和阅读位置，拖出标签即可并排对照。
+在 **AI 助手 → 打开 Markdown…** 或按 **⌘O**，可一次选择多份文件。新生成的草稿会自动打开。每份文档有独立的标签页和阅读位置，拖出标签即可并排对照。
+
+在 **AI 助手 → 历史回答** 按日期浏览、按科目筛选，或按 **⌘F** 搜索作业标题和回答正文。搜索会显示命中词附近的原文。选中作业后点「同题回答」即可查看同科目、同标题的版本，按文件修改时间从早到晚编号，最新的排在前面。点卡片阅读，点右侧「…」导出或在访达中显示。旧草稿保留在原位置，查找记录只在本机进行。
 
 工具栏可切换阅读和源码。用 **⌘+ / ⌘−** 放大缩小、**⌘0** 恢复原大小、**⌘F** 查找、**⌘R** 重新读取文件。公式由应用内置的 KaTeX 离线排版，支持 `$…$`、`$$…$$`、`\(…\)` 和 `\[…\]`。草稿与导出文件均保留原始 Markdown 和 LaTeX。
 
@@ -43,7 +45,7 @@
 - **设置 → 学校账号** 可以添加多个账号。每个账号的登录会话、作业、成绩、附件和报告都保存在 `Users/<账号>/`，互相看不到；自动登录凭据在钥匙串里也按账号分开。切换账号会重启应用。
 - 校宝同步通过 `naisstu.schoolis.cn` 进行，附件只从 `*.schoolis.cn` 下载。使用 AI 助手时会按下方说明连接你配置的服务。
 - 作业助手里可以填「额外要求」（例如只写答案、每题三行、用中文解释），按作业分别记住，生成时会附在系统提示词里。
-- 作业助手默认关闭。**设置 → AI 助手** 可选 Google Gemini，或任何兼容 OpenAI `/chat/completions` 的服务：填自己的 Base URL、模型名和 Key，密钥按提供商分别存在钥匙串。PDF 和图片会先在本机渲染成页面图再发给模型，模型自己读题、图和表格；页数多时按每 4 页一批分次发送，相邻批次重叠 1 页，跨页的题不会被切断；最多 24 页。PPTX/PPT/DOCX/XLSX 在装了 LibreOffice 时会整页转成图片；没装时 PPTX 会把幻灯片里的图片按原图发送，并附上文字。RTF 与纯文本仍抽成文字。只有你点 **Yes — Generate Answers** 时，当次作业正文和所选文件才会发给你选的那家。
+- 作业助手默认关闭。**设置 → AI 助手** 可选 Google Gemini，或任何兼容 OpenAI `/chat/completions` 的服务：填自己的 Base URL、模型名和 Key，密钥按提供商分别存在钥匙串。PDF 和图片会先在本机渲染成页面图再发给模型，模型自己读题、图和表格；页数多时按每 4 页一批分次发送，相邻批次重叠 1 页，跨页的题不会被切断；最多 24 页。PPTX/PPT/DOCX/XLSX 在装了 LibreOffice 时会整页转成图片；没装时 PPTX 会把幻灯片里的图片按原图发送，并附上文字。RTF 与纯文本仍抽成文字。只有你点 **生成** 时，当次作业正文和所选文件才会发给你选的那家。
 
 ## 本机文件
 
@@ -103,9 +105,9 @@ In **Settings → AI Assistant**, choose Gemini or an OpenAI-compatible service.
 
 Deadline reminders default to 24 hours before the due date. Allow notifications in macOS System Settings and enable reminders in the app. Scheduled notifications may appear while the app is closed; new or changed deadlines require the app to run and sync. Delivery depends on macOS notification settings and Focus.
 
-Click a reminder or **AI Assistant**, select the assignment and necessary files, and click **Yes — Generate Answers**. This sends the assignment text, any extra requirements and selected file contents to your chosen provider. Review the draft in the app’s Markdown reader before submitting.
+Click a reminder or **AI Assistant**, select the assignment and necessary files, and click **Generate**. This sends the assignment text, any extra requirements and selected file contents to your chosen provider. Review the draft in the app’s Markdown reader before submitting.
 
-Answers are saved as Markdown drafts in the app data directory under **AI Homework/**. Use **Export File** or **Show in Finder**, and review before submitting yourself. Missing information is identified instead of invented. Cancel stops the request; errors and incomplete responses do not save an answer file.
+Answers are saved as Markdown drafts in the app data directory under **AI Homework/**. Open **Answer history** and press **⌘F** to search titles, subjects and answer text on this Mac. Filter by subject or use **Same assignment** for matching subjects and titles. Versions are numbered by file modification time, newest shown first. Use **Export…** or **Show in Finder**, and review before submitting yourself. Missing information is identified instead of invented. Cancel stops the request; errors and incomplete responses do not save an answer file.
 
 ## Appearance (local version 1.3.0)
 

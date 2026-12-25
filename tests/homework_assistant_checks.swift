@@ -52,6 +52,7 @@ import Foundation
             let bad = dir.appendingPathComponent(name); try data.write(to: bad)
             do { _ = try HomeworkAIRequest.content(title:"T",subject:"S",instructions:"I",files:[bad]); fatalError("Invalid file accepted") } catch is AssistantError {}
         }
+        try checkDraftHistory(in: dir)
         checkDeadlinesAndTimetable()
         try checkWidgetAndAttachmentLibrary(in: dir)
         checkGradeAnalysis()
@@ -491,6 +492,56 @@ import Foundation
         print("Passed: widget snapshot and deep-link round-trip; attachment folder, duplicate names, local edits and traversal checks.")
     }
 
+    static func checkDraftHistory(in root: URL) throws {
+        let manager = FileManager.default
+        let base = root.appendingPathComponent("AI Homework")
+        assert(DraftArchive.scan(root: root).entries.isEmpty)
+        let now = Beijing.parse("2026-03-09T00:30:00+08:00")!
+        func save(_ path: String, _ text: String, _ age: Double) throws {
+            let url = base.appendingPathComponent(path)
+            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            try manager.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: url.path)
+        }
+        try save("Math/Quiz/2026-03-09-xyzz12.md", "# Quiz\n\nAI 生成草稿，请核对后再提交。\n\n## 第二题\n**式子**\n" +
+                 String(repeating: "推导内容 ", count: 100) + "极值点", 0)
+        try save("Math/Quiz/old.md", "# Quiz\n\nAI-generated draft • Review before submitting\n\n- First attempt", 3600)
+        try save("Science/Quiz/quiz.mdown", "# Quiz\n\nExperiment", 7200)
+        try save("Math/Geometry/2011-01-01-random.MD", "Legacy document", 8000)
+        try save("Math/Quiz/notes.txt", "Excluded", 9000)
+        try save("Math/Quiz/.hidden.md", "Excluded", 9000)
+        let invalid = base.appendingPathComponent("Math/Old/invalid.md")
+        try save("Math/Old/invalid.md", "", 9100)
+        try Data([0xff,0x80,0xaa]).write(to: invalid)
+        try manager.setAttributes([.modificationDate: now.addingTimeInterval(-9100)], ofItemAtPath: invalid.path)
+        try manager.createSymbolicLink(at: base.appendingPathComponent("link.md"),
+                                       withDestinationURL: root.appendingPathComponent("数学.MD"))
+        let archive = DraftArchive.scan(root: root)
+        assert(!archive.incomplete && archive.entries.count == 5 && archive.subjects == ["Math", "Science"])
+        let latest = archive.entries[0]
+        assert(latest.day == "2026-03-09" && latest.time == "00:30" && archive.entries[1].day == "2026-03-08")
+        assert(latest.title == "Quiz" && latest.total == 2 && latest.version == 2 && archive.entries[1].version == 1)
+        assert(archive.entries[2].total == 1 && archive.entries[3].title == "Geometry")
+        assert(!latest.readerTitle.contains("xyzz12") && latest.exportName.hasSuffix("v2.md"))
+        assert(archive.entries.contains { $0.unreadable })
+        assert(archive.search("  ").first?.preview.hasPrefix("第二题 式子") == true)
+        assert(archive.search("极值点").first?.preview.contains("极值点") == true)
+        assert(archive.search("review before").isEmpty && archive.search("AI 生成").isEmpty)
+        assert(archive.search("quiz").count == 3 && archive.search("  MATH ").count == 4)
+        assert(archive.search("2026-03-09").count == 1 && archive.search("quiz", subject: "Science").count == 1)
+        let task = Assignment(id: "Q", course: "Math", subject: "数学", title: "测验", brief: "",
+                              kind: "assignment", status: "", submissionBucket: "", originalTitle: "Quiz",
+                              original: "", taskType: "", submission: nil, grade: nil, assignedDay: nil,
+                              due: nil, actions: [], attachments: [], pending: true, translated: false, detailPending: false)
+        assert(archive.count(for: task) == 2 && archive.search("", assignment: task).count == 2)
+        assert(archive.search("first", assignment: task).first?.preview == "First attempt")
+        assert(archive.search("experiment", assignment: task).isEmpty)
+        try manager.removeItem(at: latest.url)
+        let refreshed = DraftArchive.scan(root: root)
+        assert(refreshed.entries.count == 4 && refreshed.entries[0].total == 1)
+        print("Passed: local answer history, filters, Markdown excerpts, versions, legacy files and refresh.")
+    }
+
     static func checkDeadlinesAndTimetable() {
         let now = Beijing.parse("2026-11-19T12:00:00+08:00")!
         func sample(_ id: String, _ due: Date?, _ pending: Bool = true, grade: String? = nil,
@@ -503,6 +554,30 @@ import Foundation
                               pending: pending, translated: false, detailPending: false)
         }
         let yesterday = sample("due-today", now.addingTimeInterval(3_600))
+        let tick = now.addingTimeInterval(4)
+        var clock = AssignmentSnapshot(tasks: [yesterday])
+        assert(!clock.needsClockUpdate(from: now, to: tick))
+        assert(clock.needsClockUpdate(from: tick, to: now.addingTimeInterval(60)))
+        assert(clock.needsClockUpdate(from: tick, to: now))
+        clock.tasks = [sample("boundary", tick)]
+        assert(clock.needsClockUpdate(from: now, to: tick))
+        assert(clock.needsClockUpdate(from: tick, to: tick.addingTimeInterval(4)))
+        clock.tasks = [sample("soon", tick.addingTimeInterval(72 * 3600))]
+        assert(clock.needsClockUpdate(from: now, to: tick))
+        clock.tasks = []
+        clock.retryAt = "2026-11-19T12:00:14+08:00"
+        assert(clock.needsClockUpdate(from: now, to: tick))
+        clock.retryAt = nil
+        clock.timetable = Timetable(checkedAt: now, startDay: "2026-11-19", endDay: "2026-11-20",
+            courses: [SchoolLesson(id: "short", title: "Test", startAt: tick, endAt: tick.addingTimeInterval(8),
+                                   room: nil, teacher: nil, temporary: false)])
+        assert(clock.needsClockUpdate(from: now, to: tick))
+        assert(!clock.needsClockUpdate(from: tick, to: tick.addingTimeInterval(4)))
+        assert(clock.needsClockUpdate(from: tick, to: tick.addingTimeInterval(8)))
+        assert(DateRange.three.contains("2026-11-17", relativeTo: now))
+        assert(!DateRange.seven.contains("2026-11-12", relativeTo: now))
+        assert(DateRange.month.contains(nil, relativeTo: now))
+        assert(!DateRange.yesterday.contains("2026-11-19", relativeTo: now))
         for source in [sample("zero", now.addingTimeInterval(-1), grade: "0 / 100"),
                        sample("future", now.addingTimeInterval(60), grade: "100 / 100"),
                        sample("level", nil, grade: "A"),
@@ -538,6 +613,9 @@ import Foundation
         var pinnedDone = sample("pinned", nil, false)
         pinnedDone.localCompletion = true
         let rows = [local, schoolDone, later, undated, soon, overdue, sameTime, earlier, pinnedDone]
+        let deadlines = TaskDay.deadlineGroups([earlier, overdue, undated, local, schoolDone])
+        assert(deadlines.map(\.id) == ["2026-11-19", "No due date", "Completed"])
+        assert(deadlines.flatMap(\.tasks).map(\.id) == [earlier.id, overdue.id, undated.id, local.id, schoolDone.id])
         let sections = SidebarSort.urgency.sections(rows: rows + [sample("today", now)], pins: [pinnedDone], now: now)
         assert(sections.map(\.id) == ["Pinned", "Overdue", "Due Today", "Within 72 hours", "Later",
                                       "No due date", "Other assignments", "Marked complete"])
@@ -546,6 +624,15 @@ import Foundation
         let advanced = SidebarSort.urgency.sections(rows: [soon], pins: [], now: now.addingTimeInterval(73 * 3600))
         assert(advanced.map(\.id) == ["Overdue"])
         assert(CompletionFilter(rawValue: "Done locally")?.label == "Marked complete")
+        var selected = AssignmentFilters().semesterSearch
+        assert(selected.activeCount == 0 && AssignmentFilters().activeCount == 0)
+        selected.submissions = [.submitted, .unsubmitted]
+        assert(selected.activeCount == 2)
+        selected.types = [.homework, .records]
+        assert(selected.activeCount == 4)
+        selected.types = []
+        selected.submissions = []
+        assert(selected.activeCount == 0)
         var localOnly = AssignmentFilters().semesterSearch
         localOnly.completion = .local
         assert(localOnly.apply(to: [offline, local, yesterday], now: now).count == 1)

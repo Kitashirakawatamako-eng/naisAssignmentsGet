@@ -140,8 +140,11 @@ final class HomeworkAssistant: NSObject, ObservableObject, UNUserNotificationCen
     @Published var error: String?
     @Published var progress: String?
     @Published var reminderNotice: String?
-    @Published var resultURL: URL?
-    @Published var history: [URL] = []
+    @Published var result: HomeworkDraft?
+    @Published var showingHistory = false
+    @Published private(set) var history = DraftArchive()
+    @Published private(set) var loadingHistory = false
+    private var historyTask: Task<Void, Never>?
     var reveal: (() -> Void)?
     let root: URL
     private var scheduleSignature = ""
@@ -159,29 +162,33 @@ final class HomeworkAssistant: NSObject, ObservableObject, UNUserNotificationCen
         super.init()
         center.delegate = self
         defaults.register(defaults: ["aiReminders": true, "aiReminderHours": 24])
-        reloadHistory()
         if enabled { enableReminders(true) }
     }
     func present(_ id: String?) {
+        showingHistory = false
         if !busy, selectedID != id {
             selectedID = id
             error = nil
-            resultURL = nil
+            result = nil
         }
         reveal?()
     }
     func reloadHistory() {
-        let base = root.appendingPathComponent("AI Homework", isDirectory: true)
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
-        let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: Array(keys),
-                                                    options: [.skipsHiddenFiles])
-        var drafts: [(URL, Date)] = []
-        while let url = walker?.nextObject() as? URL {
-            guard MarkdownFile.accepts(url), let info = try? url.resourceValues(forKeys: keys),
-                  info.isRegularFile == true else { continue }
-            drafts.append((url, info.contentModificationDate ?? .distantPast))
+        historyTask?.cancel()
+        loadingHistory = true
+        historyTask = Task { [weak self, root] in
+            let job = Task.detached(priority: .utility) { DraftArchive.scan(root: root) }
+            let archive = await withTaskCancellationHandler {
+                await job.value
+            } onCancel: { job.cancel() }
+            guard !Task.isCancelled, let self else { return }
+            history = archive
+            MarkdownReader.shared.updateDraftTitles(archive.entries)
+            if let url = result?.url.resolvingSymlinksInPath() {
+                result = archive.entries.first { $0.url == url }
+            }
+            loadingHistory = false
         }
-        history = drafts.sorted { ($0.1, $0.0.path) > ($1.1, $1.0.path) }.map { $0.0 }
     }
     func enableReminders(_ value: Bool) {
         defaults.set(value, forKey: "aiReminders")
@@ -312,7 +319,7 @@ final class HomeworkAssistant: NSObject, ObservableObject, UNUserNotificationCen
 
     func generate(_ assignment: Assignment, files: [URL], language: String, extra: String = "") {
         guard !busy else { return }
-        busy = true; error = nil; resultURL = nil; progress = nil
+        busy = true; error = nil; result = nil; progress = nil
         generation = Task {
             defer { busy = false; progress = nil }
             do {
@@ -351,9 +358,11 @@ final class HomeworkAssistant: NSObject, ObservableObject, UNUserNotificationCen
                 let notice = language == "Chinese" ? "AI 生成草稿，请核对后再提交。" : "AI-generated draft • Review before submitting"
                 let document = "# \(assignment.originalTitle)\n\n\(notice)\n\n" + text
                 try document.write(to: url, atomically: true, encoding: .utf8)
-                resultURL = url
+                let draft = HomeworkDraft(file: url, base: root.appendingPathComponent("AI Homework"),
+                                          modified: Date(), document: document)
+                result = draft
                 reloadHistory()
-                MarkdownReader.shared.open(url)
+                MarkdownReader.shared.open(url, title: draft.readerTitle)
             } catch is CancellationError { self.error = "Generation canceled. No answer file was saved." }
             catch { self.error = error.localizedDescription }
         }
@@ -362,18 +371,11 @@ final class HomeworkAssistant: NSObject, ObservableObject, UNUserNotificationCen
     private func outputFolder(_ assignment: Assignment) throws -> URL {
         let base = root.appendingPathComponent("AI Homework", isDirectory: true)
         let folder = base
-            .appendingPathComponent(folderName(assignment.subject, fallback: "Other"), isDirectory: true)
-            .appendingPathComponent(folderName(assignment.originalTitle, fallback: assignment.id), isDirectory: true)
+            .appendingPathComponent(HomeworkDraft.folderName(assignment.subject, fallback: "Other"), isDirectory: true)
+            .appendingPathComponent(HomeworkDraft.folderName(assignment.originalTitle, fallback: assignment.id), isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         return folder
-    }
-
-    private func folderName(_ value: String, fallback: String) -> String {
-        let cleaned = value.components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|").union(.newlines))
-            .joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        let trimmed = String(cleaned.prefix(60))
-        return trimmed.isEmpty ? fallback : trimmed
     }
 
     private func complete(provider: HomeworkAIProvider, key: String, system: String, parts: [[String: Any]]) async throws -> String {
@@ -421,15 +423,14 @@ final class HomeworkAssistant: NSObject, ObservableObject, UNUserNotificationCen
         }
     }
 
-    func export() {
-        guard let resultURL else { return }
+    func export(_ draft: HomeworkDraft) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = MarkdownFile.types
-        panel.nameFieldStringValue = resultURL.lastPathComponent
+        panel.nameFieldStringValue = draft.exportName
         panel.begin { response in
             guard response == .OK, let destination = panel.url else { return }
-            do { try Data(contentsOf: resultURL).write(to: destination, options: .atomic) }
-            catch { self.error = "Could not export: \(error.localizedDescription)" }
+            do { try Data(contentsOf: draft.url).write(to: destination, options: .atomic) }
+            catch { NSAlert(error: error).runModal() }
         }
     }
 }
@@ -505,20 +506,48 @@ struct HomeworkAIPanel: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("interfaceLanguage") private var language = "zh-Hans"
     @State private var files: [URL] = []
+    @State private var historyFilters = DraftHistoryFilters()
     var selected: Assignment? { store.snapshot.tasks.first { $0.id == assistant.selectedID } }
     private var modelName: String {
         let saved = (UserDefaults.standard.string(forKey: "aiModel") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return HomeworkAIProvider.current == .gemini || saved.isEmpty ? HomeworkAIProvider.current.defaultModel : saved
     }
     var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Picker("AI Assistant", selection: $assistant.showingHistory) {
+                    Text("New answer").tag(false)
+                    Text("Answer history (\(assistant.history.entries.count))").tag(true)
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 270, alignment: .leading)
+                Spacer(minLength: 0)
+                Button("Open Markdown…") { MarkdownReader.shared.chooseFiles() }
+                Button("Close") { dismiss() }.disabled(assistant.busy)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 14)
+            .background(panel)
+            Divider()
+            if assistant.showingHistory {
+                DraftHistoryView(assistant: assistant, assignment: selected, filters: $historyFilters)
+            } else {
+                composer
+            }
+        }
+        .background(backdrop)
+        .tint(jade)
+        .frame(minWidth: 560, minHeight: 360)
+        .onAppear { assistant.reloadHistory() }
+        .onChange(of: assistant.selectedID) { _, _ in
+            files = []
+            historyFilters.onlyCurrent = false
+            assistant.error = nil
+            assistant.result = nil
+        }
+    }
+
+    private var composer: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("AI Assistant").font(.title2.weight(.semibold))
-                    Spacer()
-                    Button("Open Markdown…") { MarkdownReader.shared.chooseFiles() }
-                    Button("Close") { dismiss() }.disabled(assistant.busy)
-                }
                 Picker("Assignment", selection: $assistant.selectedID) {
                     Text("Choose an assignment").tag(nil as String?)
                     ForEach(store.snapshot.tasks.filter { ["assignment", "confirm"].contains($0.kind) }) { task in
@@ -530,6 +559,17 @@ struct HomeworkAIPanel: View {
                         Text(task.subject).font(.caption.weight(.semibold)).foregroundStyle(jade)
                         if let due = Beijing.parse(task.due) {
                             Text("Due ") + Text(Beijing.dateTime(due)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        let count = assistant.history.count(for: task)
+                        if count > 0 {
+                            Button {
+                                historyFilters = DraftHistoryFilters(onlyCurrent: true)
+                                assistant.showingHistory = true
+                            } label: {
+                                Label("Answers for this assignment (\(count))", systemImage: "clock.arrow.circlepath")
+                            }
+                            .buttonStyle(.borderless)
                         }
                     }
                     ScrollView {
@@ -596,34 +636,16 @@ struct HomeworkAIPanel: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if let error = assistant.error { Text(LocalizedStringKey(error)).foregroundStyle(.orange).textSelection(.enabled) }
-                if let url = assistant.resultURL {
+                if let draft = assistant.result {
                     Divider()
                     HStack {
-                        Button("Read draft") { MarkdownReader.shared.open(url) }.buttonStyle(.borderedProminent)
-                        Button("Export…") { assistant.export() }
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        Button("Read draft") { MarkdownReader.shared.open(draft.url, title: draft.readerTitle) }.buttonStyle(.borderedProminent)
+                        Button("Export…") { assistant.export(draft) }
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([draft.url]) }
                     }
-                }
-                if !assistant.history.isEmpty {
-                    DisclosureGroup("Saved drafts") {
-                        LazyVStack(alignment: .leading, spacing: 8) {
-                            ForEach(assistant.history, id: \.self) { url in
-                                let base = store.root.appendingPathComponent("AI Homework", isDirectory: true).path + "/"
-                                Button(url.path.replacingOccurrences(of: base, with: "")) { MarkdownReader.shared.open(url) }
-                                    .buttonStyle(.link)
-                            }
-                        }.padding(.vertical, 6)
-                    }.font(.caption)
                 }
             }
             .padding(20)
-        }
-        .frame(minWidth: 560, minHeight: 360)
-        .onAppear { assistant.reloadHistory() }
-        .onChange(of: assistant.selectedID) { _, _ in
-            files = []
-            assistant.error = nil
-            assistant.resultURL = nil
         }
     }
 }

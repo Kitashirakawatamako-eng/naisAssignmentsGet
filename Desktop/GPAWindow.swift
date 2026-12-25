@@ -62,11 +62,13 @@ struct GPAWindow: View {
     }
 
     private var schoolCourseByID: [String: SchoolDynamicCourse] {
-        let current = (dynamic?.courses ?? []).filter { CourseVisibility.includes($0.name, $0.englishName) }
+        let visibility = CourseVisibility()
+        let current = (dynamic?.courses ?? []).filter { visibility.allows($0.name, $0.englishName) }
         let local = localCourseNames
         let matches = current.map { schoolCourse in
-            let exact = local.keys.filter { schoolCourse.aliases.contains($0) }
-            return exact.isEmpty ? local.filter { schoolCourse.aliases.contains($0.value) }.map(\.key) : exact
+            let aliases = schoolCourse.aliases
+            let exact = local.keys.filter { aliases.contains($0) }
+            return exact.isEmpty ? local.filter { aliases.contains($0.value) }.map(\.key) : exact
         }
         let counts = Dictionary(grouping: matches.flatMap { $0 }, by: { $0 })
         return Dictionary(uniqueKeysWithValues: zip(current, matches).map { course, candidates in
@@ -119,7 +121,7 @@ struct GPAWindow: View {
                 .help("Sync published grades and ungraded task categories without downloading attachments.")
                 Menu {
                     Link("Open School Grades", destination: URL(string: "https://naisstu.schoolis.cn/Home#!/realtime/list")!)
-                    Button("Import School Grades Dump…") { chooseDump() }.disabled(store.requesting)
+                    Button("Import School Grades Dump…") { chooseDump() }.disabled(store.foregroundBusy)
                     Button("Import Grades CSV…") { importOpen = true }
                     Button("Record Transcript GPA…") { reportedOpen = true }
                     Button("Copy Grade Sync Diagnostics") { store.copyGradeDiagnostics() }
