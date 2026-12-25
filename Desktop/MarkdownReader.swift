@@ -17,9 +17,17 @@ final class MarkdownReader: NSObject, NSWindowDelegate {
         }
     }
 
-    func open(_ file: URL) {
+    func updateDraftTitles(_ entries: [HomeworkDraft]) {
+        guard !windows.isEmpty else { return }
+        for draft in entries {
+            windows[draft.url]?.title = draft.readerTitle
+        }
+    }
+
+    func open(_ file: URL, title: String? = nil) {
         let url = file.standardizedFileURL.resolvingSymlinksInPath()
         if let window = windows[url] {
+            if let title { window.title = title }
             window.tabGroup?.selectedWindow = window
             window.makeKeyAndOrderFront(nil)
             return
@@ -33,8 +41,8 @@ final class MarkdownReader: NSObject, NSWindowDelegate {
         window.delegate = self
         window.isReleasedWhenClosed = false
         let folder = url.deletingLastPathComponent()
-        window.title = folder.pathComponents.contains("AI Homework")
-            ? "\(folder.lastPathComponent) · \(url.deletingPathExtension().lastPathComponent)" : url.lastPathComponent
+        window.title = title ?? (folder.pathComponents.contains("AI Homework")
+            ? "\(folder.lastPathComponent) · \(url.deletingPathExtension().lastPathComponent)" : url.lastPathComponent)
         window.representedURL = url
         window.tab.toolTip = url.path
         window.tabbingIdentifier = "sp-markdown-reader"
