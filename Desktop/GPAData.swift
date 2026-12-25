@@ -519,13 +519,20 @@ struct OverallEstimate {
     }
 }
 
-enum CourseVisibility {
+struct CourseVisibility {
+    private let aliases = Set((UserDefaults.standard.stringArray(forKey: "hiddenCourseNames") ?? []).map(Self.normalized))
+
+    private static func normalized(_ value: String) -> String {
+        value.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private func allows(_ names: [String]) -> Bool {
+        aliases.isEmpty || names.allSatisfy { !aliases.contains(Self.normalized($0)) }
+    }
+
+    func allows(_ names: String...) -> Bool { allows(names) }
+
     static func includes(_ names: String...) -> Bool {
-        let hidden = UserDefaults.standard.stringArray(forKey: "hiddenCourseNames") ?? []
-        func normalized(_ value: String) -> String {
-            value.lowercased().filter { $0.isLetter || $0.isNumber }
-        }
-        let aliases = Set(hidden.map(normalized))
-        return names.allSatisfy { !aliases.contains(normalized($0)) }
+        Self().allows(names)
     }
 }

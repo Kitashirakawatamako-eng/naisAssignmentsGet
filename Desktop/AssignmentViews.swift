@@ -6,12 +6,15 @@ struct AssignmentWindow: View {
     @ObservedObject var store: AssignmentStore
     @State private var previousListFilters: AssignmentFilters?
     @State private var filtersOpen = false
+    @Environment(\.locale) private var locale
     @FocusState var searchFocused: Bool
+    @FocusState private var listFocused: Bool
 
     var body: some View {
         let rows = store.rows
-        let filteredIDs = Set(rows.map(\.id))
-        let extraPins = store.globalPinnedTasks.filter { !filteredIDs.contains($0.id) }
+        let globalPins = store.globalPinnedTasks
+        let filteredIDs = globalPins.isEmpty ? [] : Set(rows.map(\.id))
+        let extraPins = globalPins.filter { !filteredIDs.contains($0.id) }
         VStack(spacing: 0) {
             header
             controls
@@ -55,7 +58,7 @@ struct AssignmentWindow: View {
             } detail: {
                 Group {
                     if let task = store.selectedTask {
-                        TaskDetail(task: task, store: store).id(task.id)
+                        TaskDetail(task: task, store: store)
                     } else {
                         Placeholder(icon: "doc.text.magnifyingglass", title: "Assignment Details", subtitle: "Select an assignment to view its details.")
                     }
@@ -64,7 +67,7 @@ struct AssignmentWindow: View {
                 .background(backdrop)
             }
             Divider()
-            footer(count: rows.count + extraPins.count, pending: (rows + extraPins).filter(\.pending).count)
+            footer(count: rows.count + extraPins.count, pending: store.pendingCount + extraPins.filter(\.pending).count)
         }
         .frame(minWidth: 850, minHeight: 560)
         .background(backdrop)
@@ -97,7 +100,8 @@ struct AssignmentWindow: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 9) {
+        let pending = store.pendingCount
+        return HStack(spacing: 9) {
             Picker("Assigned Date", selection: Binding(
                 get: { store.filters.effectiveRange },
                 set: { store.filters.range = $0 }
@@ -136,12 +140,16 @@ struct AssignmentWindow: View {
                       systemImage: "line.3.horizontal.decrease")
             }
             .accessibilityLabel("Filter")
-            .popover(isPresented: $filtersOpen, arrowEdge: .bottom) { AssignmentFilterPopover(store: store) }
+            .popover(isPresented: $filtersOpen, attachmentAnchor: .point(.bottomLeading), arrowEdge: .bottom) {
+                AssignmentFilterPopover(store: store)
+                    .environment(\.locale, locale)
+                    .modifier(AppearanceSurface())
+            }
             Button { store.exportChecklist() } label: {
                 Label("Export To-Do List", systemImage: "square.and.arrow.down")
             }
-            .disabled(store.pendingCount == 0)
-            .help(store.pendingCount == 0 ? "No to-do items in the current filter" : "Export \(store.pendingCount) to-do items as Markdown")
+            .disabled(pending == 0)
+            .help(pending == 0 ? "No to-do items in the current filter" : "Export \(pending) to-do items as Markdown")
             .keyboardShortcut("e", modifiers: [.command, .shift])
         }
         .controlSize(.regular)
@@ -170,17 +178,23 @@ struct AssignmentWindow: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                let sections = store.sidebarSort.sections(rows: rows, pins: store.pinnedTasks, now: store.now)
-                List(selection: $store.selectedID) {
-                    ForEach(sections) { day in
-                        Section(LocalizedStringKey(day.label)) {
-                            ForEach(day.tasks) { task in assignmentRow(task) }
-                        }
+                let sections = store.sidebarSections
+                let scrollRequest = store.scrollRequest
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        AssignmentSections(sections: sections, now: store.now, writing: store.inProgressID,
+                                           globalPins: store.globalPins, filterPins: store.filterPins,
+                                           store: store, listFocused: $listFocused)
+                            .equatable()
                     }
+                    .focusable().focused($listFocused).focusEffectDisabled()
+                    .onKeyPress(.upArrow) { moveSelection(-1, in: sections) }
+                    .onKeyPress(.downArrow) { moveSelection(1, in: sections) }
+                    .onChange(of: scrollRequest, initial: true) { _, _ in
+                        if let id = store.selectedID { proxy.scrollTo(id) }
+                    }
+                    .accessibilityLabel("Assignment List")
                 }
-                .listStyle(.inset)
-                .scrollContentBackground(.hidden)
-                .accessibilityLabel("Assignment List")
             }
         }
     }
@@ -213,15 +227,13 @@ struct AssignmentWindow: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func assignmentRow(_ task: Assignment) -> some View {
-        TaskListRow(task: task, now: store.now, pin: store.pinState(task.id), writing: store.isInProgress(task.id))
-            .tag(task.id)
-            .listRowInsets(EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
-            .accessibilityElement(children: .combine)
-            .contextMenu {
-                if !task.isGraded { CompletionActions(task: task, store: store) }
-                PinMenu(task: task, store: store)
-            }
+    private func moveSelection(_ step: Int, in sections: [TaskDay]) -> KeyPress.Result {
+        let ids = sections.flatMap { $0.tasks.map(\.id) }
+        guard !ids.isEmpty else { return .ignored }
+        let current = ids.firstIndex { $0 == store.selectedID } ?? (step > 0 ? -1 : ids.count)
+        let next = current + step
+        if ids.indices.contains(next) { store.selectAndReveal(ids[next]) }
+        return .handled
     }
 
     private func footer(count: Int, pending: Int) -> some View {
@@ -324,19 +336,92 @@ private extension DeadlinePriority {
     }
 }
 
-private struct TaskListRow: View {
+// Reuse the layout when sync or a selection changes only the detail pane.
+// Selection changes reach just the two affected rows via the selection publisher.
+private struct AssignmentSections: View, Equatable {
+    let sections: [TaskDay]
+    let now: Date
+    let writing: String?
+    let globalPins: Set<String>
+    let filterPins: Set<String>
+    let store: AssignmentStore
+    @FocusState.Binding var listFocused: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.store === rhs.store && lhs.sections == rhs.sections && lhs.now == rhs.now &&
+            lhs.writing == rhs.writing && lhs.globalPins == rhs.globalPins && lhs.filterPins == rhs.filterPins
+    }
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 6, pinnedViews: [.sectionHeaders]) {
+            ForEach(sections) { day in
+                Section {
+                    ForEach(day.tasks) { task in
+                        AssignmentRow(task: task, now: now, pin: store.pinState(task.id),
+                                      writing: writing == task.id, store: store, listFocused: $listFocused)
+                            .id(task.id)
+                    }
+                } header: {
+                    Text(LocalizedStringKey(day.label))
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 15).padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(panel)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
+        }
+        .padding(.bottom, 8)
+    }
+}
+
+// Lazy rows outlive the parent view's render pass. Read selection here so
+// changes also reach existing on-screen rows when section IDs stay the same.
+private struct AssignmentRow: View {
     let task: Assignment
     let now: Date
+    let pin: AssignmentStore.PinScope?
+    let writing: Bool
+    let store: AssignmentStore
+    @State private var highlighted: Bool?
+    @FocusState.Binding var listFocused: Bool
+
+    var body: some View {
+        let selected = highlighted ?? (store.selectedID == task.id)
+        Button {
+            listFocused = true
+            if store.selectedID != task.id { store.selectedID = task.id }
+        } label: {
+            TaskListRow(task: task, now: now, selected: selected, pin: pin, writing: writing)
+                .equatable()
+                .background(selected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focusable(false)
+        .onReceive(store.$selectedID.map { $0 == task.id }.removeDuplicates()) { active in
+            if highlighted != active { highlighted = active }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu {
+            if !task.isGraded { CompletionActions(task: task, store: store) }
+            PinMenu(task: task, store: store)
+        }
+        .padding(.horizontal, 10)
+    }
+}
+
+private struct TaskListRow: View, Equatable {
+    let task: Assignment
+    let now: Date
+    let selected: Bool
     var pin: AssignmentStore.PinScope? = nil
     var writing = false
-    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         let urgency = task.deadlinePriority(at: now)
         let finished = task.localCompletion == true
         let submitted = task.submissionBucket == "submitted" && task.kind != "record" && task.status != "已归档"
         let marker: Color = task.isGraded ? .purple : finished ? .green : urgency?.color ?? (submitted ? .teal : .secondary)
-        let selected = prominence == .increased
         let badge: LocalizedStringKey = finished ? "Marked complete" : urgency?.label ?? LocalizedStringKey(task.statusLabel)
         let icon = task.isGraded ? "checkmark.seal.fill" : finished ? "checkmark.circle.fill" : urgency?.symbol ?? (submitted ? "paperplane.fill" : "doc.text")
         VStack(alignment: .leading, spacing: 5) {
@@ -388,11 +473,22 @@ private struct TaskDetail: View {
     let task: Assignment
     @ObservedObject var store: AssignmentStore
     @State private var showOriginal = false
-    @State private var confirmSubmit = false
+    @State private var confirmTaskID: String?
 
     var body: some View {
+        ScrollViewReader { proxy in
+            detailScroll
+                .onChange(of: task.id) { _, _ in
+                    confirmTaskID = nil
+                    showOriginal = false
+                    proxy.scrollTo("task-start", anchor: .top)
+                }
+        }
+    }
+
+    private var detailScroll: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 19) {
+            LazyVStack(alignment: .leading, spacing: 19) {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
                         Text(task.subject).font(.subheadline.weight(.semibold)).foregroundStyle(jade)
@@ -490,15 +586,20 @@ private struct TaskDetail: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(22)
+            .id("task-start")
         }
         .accessibilityLabel("Assignment Details")
         .onChange(of: task.isGraded) { _, graded in
-            if graded { confirmSubmit = false }
+            if graded { confirmTaskID = nil }
         }
         .alert(task.submissionBucket == "submitted" ? "Overwrite this submission?" : "Submit this assignment?",
-               isPresented: $confirmSubmit) {
+               isPresented: Binding(get: { confirmTaskID == task.id && !task.isGraded },
+                                    set: { if !$0 { confirmTaskID = nil } })) {
             Button("Cancel", role: .cancel) {}
-            Button(task.submissionBucket == "submitted" ? "Overwrite" : "Submit") { store.submitToSchool(task) }
+            Button(task.submissionBucket == "submitted" ? "Overwrite" : "Submit") {
+                guard store.selectedID == task.id else { return }
+                store.submitToSchool(task)
+            }
         } message: {
             Text(task.submissionBucket == "submitted"
                  ? "The files staged here replace the submission already on the school site. The school does not offer a withdraw button."
@@ -554,7 +655,7 @@ private struct TaskDetail: View {
                 if store.submitting {
                     ProgressView().controlSize(.small)
                 }
-                Button(task.submissionBucket == "submitted" ? "Resubmit (Overwrite)" : "Submit to School") { confirmSubmit = true }
+                Button(task.submissionBucket == "submitted" ? "Resubmit (Overwrite)" : "Submit to School") { confirmTaskID = task.id }
                     .buttonStyle(.borderedProminent)
                     .disabled(files.isEmpty || store.submitting)
             }
@@ -627,59 +728,100 @@ private struct AttachmentRow: View {
 private struct AssignmentFilterPopover: View {
     @ObservedObject var store: AssignmentStore
 
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
                 Text("Filters").font(.headline)
                 Spacer()
                 Button("Reset") { store.resetFilters() }.buttonStyle(.link)
+                Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
             }
-            Picker("Completion", selection: $store.filters.completion) {
-                ForEach(CompletionFilter.allCases, id: \.self) { Text(LocalizedStringKey($0.label)).tag($0) }
-            }.pickerStyle(.segmented)
-            Text("Submission Status").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            HStack(spacing: 13) {
-                ForEach(Submission.allCases) { state in
-                    Toggle(LocalizedStringKey(state.label), isOn: membership(state, in: $store.filters.submissions))
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            Divider()
+            ViewThatFits(in: .vertical) {
+                options.fixedSize(horizontal: false, vertical: true)
+                ScrollView { options }.scrollBounceBehavior(.basedOnSize)
+            }
+            .frame(maxHeight: 450)
+        }
+        .frame(width: locale.identifier.hasPrefix("zh") ? 390 : 420)
+        .background(panel)
+        .toggleStyle(.checkbox)
+        .environment(\.colorScheme, oceanTheme ? .light : scheme)
+    }
+
+    private var options: some View {
+        let courses = store.courses
+        return VStack(alignment: .leading, spacing: 11) {
+            section("Completion") {
+                Picker("Completion", selection: $store.filters.completion) {
+                    ForEach(CompletionFilter.allCases, id: \.self) { Text(LocalizedStringKey($0.label)).tag($0) }
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(height: 26)
+            }
+            section("Submission Status") {
+                LazyVGrid(columns: columns(2), spacing: 8) {
+                    ForEach(Submission.allCases) { state in
+                        Toggle(LocalizedStringKey(state.label), isOn: membership(state, in: $store.filters.submissions))
+                    }
                 }
             }
             Divider()
-            Text("Quick Filters").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 9) {
-                ForEach(AssignmentQuickFilter.allCases) { filter in
-                    Toggle(LocalizedStringKey(filter.rawValue), isOn: membership(filter, in: $store.filters.quickFilters))
+            section("Quick Filters") {
+                LazyVGrid(columns: columns(3), spacing: 8) {
+                    ForEach(AssignmentQuickFilter.allCases) { filter in
+                        Toggle(LocalizedStringKey(filter.rawValue), isOn: membership(filter, in: $store.filters.quickFilters))
+                    }
                 }
             }
-            Divider()
-            Text("Task Type").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 9) {
-                ForEach(TaskType.allCases) { type in
-                    Toggle(LocalizedStringKey(type.rawValue), isOn: membership(type, in: $store.filters.types))
+            section("Task Type", clear: { store.filters.types = [] }) {
+                LazyVGrid(columns: columns(3), spacing: 8) {
+                    ForEach(TaskType.allCases) { type in
+                        Toggle(LocalizedStringKey(type.rawValue), isOn: membership(type, in: $store.filters.types))
+                    }
                 }
-                Button("All") { store.filters.types = [] }.buttonStyle(.link)
             }
-            if !store.courses.isEmpty {
+            if !courses.isEmpty {
                 Divider()
-                Text("Subjects").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ScrollView {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 9) {
-                        ForEach(store.courses, id: \.id) { course in
-                            let alias = store.snapshot.tasks.first { $0.course == course.id }?.courseEnglish
-                            let label = alias.flatMap { $0.isEmpty || $0 == course.label ? nil : $0 }
-                                .map { course.label + " · " + $0 } ?? course.label
-                            Toggle(label, isOn: membership(course.id, in: $store.filters.courses)).help(label)
+                section("Subjects", clear: { store.filters.courses = [] }) {
+                    LazyVGrid(columns: columns(2), spacing: 9) {
+                        ForEach(courses, id: \.id) { course in
+                            let alias = store.snapshot.tasks.first { $0.course == course.id }?.courseEnglish ?? ""
+                            let fullName = alias.isEmpty || alias == course.id ? course.id : course.id + " · " + alias
+                            let duplicate = courses.contains { $0.id != course.id && $0.label == course.label }
+                            let label = duplicate || locale.identifier.hasPrefix("zh") ? course.id : course.label
+                            Toggle(isOn: membership(course.id, in: $store.filters.courses)) {
+                                Text(verbatim: label).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .help(Text(verbatim: fullName))
+                            .accessibilityLabel(Text(verbatim: fullName))
                         }
                     }
                 }
-                .frame(height: CGFloat(min(6, (store.courses.count + 1) / 2)) * 26)
             }
         }
-        .toggleStyle(.checkbox)
-        .padding(16)
-        .frame(width: 338)
+        .padding(.horizontal, 18).padding(.vertical, 14)
     }
 
-    private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2) }
+    private func section<Content: View>(_ title: LocalizedStringKey, clear: (() -> Void)? = nil,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                if let clear { Button("All", action: clear).buttonStyle(.link).font(.caption) }
+            }
+            content()
+        }
+    }
+
+    private func columns(_ count: Int) -> [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10, alignment: .topLeading), count: count)
+    }
 
     private func membership<T: Hashable>(_ value: T, in set: Binding<Set<T>>) -> Binding<Bool> {
         Binding(get: { set.wrappedValue.contains(value) }, set: { selected in

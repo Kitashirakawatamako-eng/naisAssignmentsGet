@@ -503,6 +503,30 @@ import Foundation
                               pending: pending, translated: false, detailPending: false)
         }
         let yesterday = sample("due-today", now.addingTimeInterval(3_600))
+        let tick = now.addingTimeInterval(4)
+        var clock = AssignmentSnapshot(tasks: [yesterday])
+        assert(!clock.needsClockUpdate(from: now, to: tick))
+        assert(clock.needsClockUpdate(from: tick, to: now.addingTimeInterval(60)))
+        assert(clock.needsClockUpdate(from: tick, to: now))
+        clock.tasks = [sample("boundary", tick)]
+        assert(clock.needsClockUpdate(from: now, to: tick))
+        assert(clock.needsClockUpdate(from: tick, to: tick.addingTimeInterval(4)))
+        clock.tasks = [sample("soon", tick.addingTimeInterval(72 * 3600))]
+        assert(clock.needsClockUpdate(from: now, to: tick))
+        clock.tasks = []
+        clock.retryAt = "2026-11-19T12:00:14+08:00"
+        assert(clock.needsClockUpdate(from: now, to: tick))
+        clock.retryAt = nil
+        clock.timetable = Timetable(checkedAt: now, startDay: "2026-11-19", endDay: "2026-11-20",
+            courses: [SchoolLesson(id: "short", title: "Test", startAt: tick, endAt: tick.addingTimeInterval(8),
+                                   room: nil, teacher: nil, temporary: false)])
+        assert(clock.needsClockUpdate(from: now, to: tick))
+        assert(!clock.needsClockUpdate(from: tick, to: tick.addingTimeInterval(4)))
+        assert(clock.needsClockUpdate(from: tick, to: tick.addingTimeInterval(8)))
+        assert(DateRange.three.contains("2026-11-17", relativeTo: now))
+        assert(!DateRange.seven.contains("2026-11-12", relativeTo: now))
+        assert(DateRange.month.contains(nil, relativeTo: now))
+        assert(!DateRange.yesterday.contains("2026-11-19", relativeTo: now))
         for source in [sample("zero", now.addingTimeInterval(-1), grade: "0 / 100"),
                        sample("future", now.addingTimeInterval(60), grade: "100 / 100"),
                        sample("level", nil, grade: "A"),
@@ -538,6 +562,9 @@ import Foundation
         var pinnedDone = sample("pinned", nil, false)
         pinnedDone.localCompletion = true
         let rows = [local, schoolDone, later, undated, soon, overdue, sameTime, earlier, pinnedDone]
+        let deadlines = TaskDay.deadlineGroups([earlier, overdue, undated, local, schoolDone])
+        assert(deadlines.map(\.id) == ["2026-11-19", "No due date", "Completed"])
+        assert(deadlines.flatMap(\.tasks).map(\.id) == [earlier.id, overdue.id, undated.id, local.id, schoolDone.id])
         let sections = SidebarSort.urgency.sections(rows: rows + [sample("today", now)], pins: [pinnedDone], now: now)
         assert(sections.map(\.id) == ["Pinned", "Overdue", "Due Today", "Within 72 hours", "Later",
                                       "No due date", "Other assignments", "Marked complete"])
@@ -546,6 +573,15 @@ import Foundation
         let advanced = SidebarSort.urgency.sections(rows: [soon], pins: [], now: now.addingTimeInterval(73 * 3600))
         assert(advanced.map(\.id) == ["Overdue"])
         assert(CompletionFilter(rawValue: "Done locally")?.label == "Marked complete")
+        var selected = AssignmentFilters().semesterSearch
+        assert(selected.activeCount == 0 && AssignmentFilters().activeCount == 0)
+        selected.submissions = [.submitted, .unsubmitted]
+        assert(selected.activeCount == 2)
+        selected.types = [.homework, .records]
+        assert(selected.activeCount == 4)
+        selected.types = []
+        selected.submissions = []
+        assert(selected.activeCount == 0)
         var localOnly = AssignmentFilters().semesterSearch
         localOnly.completion = .local
         assert(localOnly.apply(to: [offline, local, yesterday], now: now).count == 1)

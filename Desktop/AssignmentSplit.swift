@@ -21,7 +21,7 @@ struct AssignmentSplit<Sidebar: View, Detail: View>: View {
             let fixedWidth = CGFloat(preferredWidth).clamped(to: minimum...maximum)
             let width = (fixedWidth + dragOffset).clamped(to: minimum...maximum)
             HStack(spacing: 0) {
-                sidebar.frame(width: width)
+                sidebar.frame(width: width, height: geometry.size.height)
                 Rectangle()
                     .fill(hovering || dragOffset != 0 ? Color.accentColor : Color(nsColor: .separatorColor))
                     .frame(width: 1)
@@ -53,7 +53,7 @@ struct AssignmentSplit<Sidebar: View, Detail: View>: View {
                         @unknown default: break
                         }
                     }
-                detail.frame(width: max(0, geometry.size.width - width - handleWidth))
+                detail.frame(width: max(0, geometry.size.width - width - handleWidth), height: geometry.size.height)
             }
             .frame(height: geometry.size.height)
         }

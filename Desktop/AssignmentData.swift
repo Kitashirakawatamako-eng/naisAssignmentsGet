@@ -5,15 +5,24 @@ enum DateRange: String, CaseIterable, Codable, Identifiable {
     var id: Self { self }
 
     func contains(_ day: String?, relativeTo now: Date) -> Bool {
+        predicate(relativeTo: now)(day)
+    }
+
+    // Construct the Beijing day bounds once for the whole list.
+    func predicate(relativeTo now: Date) -> (String?) -> Bool {
+        if self == .all { return { _ in true } }
         let today = Beijing.day(now)
-        if self == .all { return true }
         if self == .month {
-            return day?.hasPrefix(String(today.prefix(7))) ?? true
+            let month = String(today.prefix(7))
+            return { $0?.hasPrefix(month) ?? true }
         }
-        guard let day else { return false }
         let startOffset = self == .seven ? -6 : self == .three ? -2 : self == .yesterday ? -1 : 0
         let start = Beijing.day(Beijing.calendar.date(byAdding: .day, value: startOffset, to: now) ?? now)
-        return day >= start && day <= (self == .yesterday ? start : today)
+        let end = self == .yesterday ? start : today
+        return { day in
+            guard let day else { return false }
+            return day >= start && day <= end
+        }
     }
 }
 
@@ -102,7 +111,7 @@ struct AssignmentFilters: Codable, Equatable {
     }
 
     var activeCount: Int {
-        (types == [.homework] ? 0 : max(types.count, 1)) + courses.count + submissions.count + quickFilters.count + (completion == .all ? 0 : 1)
+        (types == [.homework] ? 0 : types.count) + courses.count + submissions.count + quickFilters.count + (completion == .all ? 0 : 1)
     }
 
     var usesAllAssignedDates: Bool {
@@ -111,12 +120,19 @@ struct AssignmentFilters: Codable, Equatable {
 
     var effectiveRange: DateRange { usesAllAssignedDates ? .all : range }
 
+    var withoutSearch: Self {
+        var copy = self
+        copy.search = ""
+        return copy
+    }
+
     func apply(to tasks: [Assignment], now: Date) -> [Assignment] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let dueFilters = quickFilters.intersection([.overdue, .dueToday])
+        let inRange = effectiveRange.predicate(relativeTo: now)
         return tasks.filter { task in
             completion.includes(task)
-                && effectiveRange.contains(task.assignedDay, relativeTo: now)
+                && inRange(task.assignedDay)
                 && (types.isEmpty || types.contains { $0.includes(task) })
                 && (courses.isEmpty || courses.contains(task.course))
                 && (submissions.isEmpty || submissions.contains { $0.rawValue == task.submissionBucket })
@@ -147,7 +163,7 @@ enum DeadlinePriority: String, CaseIterable {
     case overdue = "Overdue", today = "Due Today", soon = "Within 72 hours", later = "Later"
 }
 
-struct Assignment: Decodable, Identifiable {
+struct Assignment: Decodable, Identifiable, Equatable {
     let id, course, subject, title, brief: String
     let kind, status, submissionBucket, originalTitle, original, taskType: String
     let submission, grade, assignedDay, due: String?
@@ -200,7 +216,7 @@ struct Assignment: Decodable, Identifiable {
     }
 }
 
-struct Attachment: Decodable {
+struct Attachment: Decodable, Equatable {
     let name: String
     let url, localPath, downloadStatus: String?
 
@@ -224,9 +240,24 @@ struct AssignmentSnapshot: Decodable {
     var requiresLogin = false
     var timetable: Timetable? = nil
     var gradeBook: SemesterGradeBook? = nil
+
+    // Keep the four-second poll for sub-minute transitions without redrawing
+    // every window for each heartbeat.
+    func needsClockUpdate(from previous: Date, to current: Date) -> Bool {
+        if current < previous || !Beijing.calendar.isDate(previous, equalTo: current, toGranularity: .minute) {
+            return true
+        }
+        if let retry = Beijing.parse(retryAt), retry > previous, retry.timeIntervalSince(current) < 60 { return true }
+        if timetable?.courses.contains(where: { $0.contains(previous) != $0.contains(current) }) == true { return true }
+        return tasks.contains { task in
+            guard task.pending, let due = Beijing.parse(task.due) else { return false }
+            let soon = due.addingTimeInterval(-72 * 3600)
+            return (previous <= due && current >= due) || (previous < soon && current >= soon)
+        }
+    }
 }
 
-struct TaskDay: Identifiable {
+struct TaskDay: Identifiable, Equatable {
     let id: String
     let tasks: [Assignment]
 
@@ -235,14 +266,14 @@ struct TaskDay: Identifiable {
     }
 
     static func deadlineGroups(_ tasks: [Assignment]) -> [TaskDay] {
-        var result: [TaskDay] = []
+        var keys: [String] = []
+        var groups: [String: [Assignment]] = [:]
         for task in tasks {
             let key = task.pending ? (Beijing.parse(task.due).map(Beijing.day) ?? "No due date") : "Completed"
-            if let index = result.firstIndex(where: { $0.id == key }) {
-                result[index] = TaskDay(id: key, tasks: result[index].tasks + [task])
-            } else { result.append(TaskDay(id: key, tasks: [task])) }
+            if groups[key] == nil { keys.append(key) }
+            groups[key, default: []].append(task)
         }
-        return result
+        return keys.map { TaskDay(id: $0, tasks: groups[$0] ?? []) }
     }
 
     static func groups(_ sortedTasks: [Assignment]) -> [TaskDay] {
@@ -296,6 +327,12 @@ enum Beijing {
     }()
 
     private static let iso = ISO8601DateFormatter()
+    // Sorting and grouping often compare the same deadline hundreds of times.
+    private static let parsedDates: NSCache<NSString, NSDate> = {
+        let cache = NSCache<NSString, NSDate>()
+        cache.countLimit = 4096
+        return cache
+    }()
     private static let dayFormat = formatter("yyyy-MM-dd", locale: "en_US_POSIX")
     private static let calendarFormat = formatter("MMM d, EEEE", locale: "en_US")
     private static let clockFormat = formatter("HH:mm")
@@ -322,7 +359,14 @@ enum Beijing {
         return formatter
     }
 
-    static func parse(_ value: String?) -> Date? { value.flatMap { iso.date(from: $0) } }
+    static func parse(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        let key = value as NSString
+        if let cached = parsedDates.object(forKey: key) { return cached as Date }
+        guard let date = iso.date(from: value) else { return nil }
+        parsedDates.setObject(date as NSDate, forKey: key)
+        return date
+    }
     static func parseDay(_ value: String) -> Date? { dayFormat.date(from: value) }
     static func day(_ date: Date) -> String { dayFormat.string(from: date) }
     static func dayLabel(_ date: Date) -> String { (displaysChinese ? chineseCalendarFormat : calendarFormat).string(from: date) }

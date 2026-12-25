@@ -40,6 +40,7 @@ final class AssignmentStore: ObservableObject {
     var sidebarSort: SidebarSort {
         get { filters.deadlineView ? .deadline : (prefersUrgency ? .urgency : .assigned) }
         set {
+            cachedSections = nil
             if newValue != .deadline {
                 prefersUrgency = newValue == .urgency
                 defaults.set(prefersUrgency, forKey: "assignmentUrgencySort")
@@ -50,9 +51,15 @@ final class AssignmentStore: ObservableObject {
 
     @Published var filters: AssignmentFilters {
         didSet {
+            let searchOnly = filters.withoutSearch == oldValue.withoutSearch
+            if searchOnly {
+                applySearch()
+            } else {
+                invalidateRows()
+            }
             if let saved = try? JSONEncoder().encode(filters) { defaults.set(saved, forKey: "filters") }
             keepSelection()
-            publishWidgets()
+            if !searchOnly || !filterPins.isEmpty { publishWidgets() }
         }
     }
     @Published var automatic: Bool {
@@ -68,10 +75,10 @@ final class AssignmentStore: ObservableObject {
         case global, filtered
     }
     @Published private(set) var globalPins: Set<String> {
-        didSet { defaults.set(globalPins.sorted(), forKey: "pinnedAssignmentsGlobal") }
+        didSet { cachedSections = nil; defaults.set(globalPins.sorted(), forKey: "pinnedAssignmentsGlobal") }
     }
     @Published private(set) var filterPins: Set<String> {
-        didSet { defaults.set(filterPins.sorted(), forKey: "pinnedAssignmentsFiltered") }
+        didSet { cachedSections = nil; defaults.set(filterPins.sorted(), forKey: "pinnedAssignmentsFiltered") }
     }
     @Published private(set) var inProgressID: String? {
         didSet { defaults.set(inProgressID, forKey: "workInProgressID") }
@@ -94,6 +101,14 @@ final class AssignmentStore: ObservableObject {
     }
     private let inbox = DropInbox()
     @Published var selectedID: String?
+    private(set) var scrollRequest = 0
+
+    // A pointer selection already lies in the viewport. Repositioning the
+    // scroll view for it interrupts inertial scrolling and remeasures rows.
+    func selectAndReveal(_ id: String?) {
+        scrollRequest &+= 1
+        selectedID = id
+    }
     @Published var settingsOpen = false
     @Published var schoolLoginOpen = false
     @Published var page: DeskPage = .assignments {
@@ -101,9 +116,27 @@ final class AssignmentStore: ObservableObject {
     }
     @Published private(set) var loading = true
     @Published private(set) var working: String?
-    @Published private(set) var requesting = false
-    @Published private(set) var snapshot = AssignmentSnapshot()
-    @Published private(set) var now = Date()
+    // A poll is an internal pipe request. Actual sync work is announced by
+    // the backend's "working" event and still updates the UI immediately.
+    private(set) var requesting = false {
+        willSet {
+            if newValue != requesting && (requestedAction != "poll" || settingsOpen || schoolLoginOpen) {
+                objectWillChange.send()
+            }
+        }
+    }
+    var foregroundBusy: Bool { working != nil || (requesting && requestedAction != "poll") }
+    @Published private(set) var snapshot = AssignmentSnapshot() {
+        didSet {
+            if snapshot.tasks != oldValue.tasks {
+                invalidateRows()
+                cachedCourses = nil
+            }
+        }
+    }
+    @Published private(set) var now = Date() {
+        didSet { invalidateRows() }
+    }
     @Published private(set) var syncIssue: String?
     @Published private(set) var needsLogin = false
     @Published private(set) var settingsIssue: String?
@@ -133,6 +166,7 @@ final class AssignmentStore: ObservableObject {
     private var pendingWidgetAssignment: String?
     private var linkedAssignmentID: String?
     private var attachmentCopyJob: Task<Void, Never>?
+    private var attachmentGeneration = 0
     private var plannedAttachmentCopies: Set<AttachmentCopy> = []
     private var refreshAfterRequest = false
     private var timetableAfterRequest = false
@@ -167,14 +201,58 @@ final class AssignmentStore: ObservableObject {
         configureInbox()
     }
 
-    var rows: [Assignment] { filters.apply(to: snapshot.tasks, now: now) }
-    var pendingCount: Int { rows.filter(\.pending).count }
+    private var candidates: [Assignment]?
+    private var searchText: [String]?
+    private var cachedRows: [Assignment]?
+
+    private func invalidateRows() {
+        candidates = nil
+        searchText = nil
+        cachedRows = nil
+        cachedSections = nil
+    }
+
+    // Search is a stable subset of the filtered, sorted rows. Keep both the
+    // order and the joined strings while the user types or clears the query.
+    private func applySearch() {
+        guard let candidates else { return }
+        let query = filters.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matched: [Assignment]
+        if query.isEmpty {
+            matched = candidates
+        } else {
+            if searchText == nil { searchText = candidates.map(\.searchable) }
+            matched = zip(candidates, searchText ?? []).compactMap { task, text in
+                text.localizedStandardContains(query) ? task : nil
+            }
+        }
+        if cachedRows != matched {
+            cachedRows = matched
+            cachedSections = nil
+        }
+    }
+    private var cachedSections: [TaskDay]?
+    var sidebarSections: [TaskDay] {
+        if let cachedSections { return cachedSections }
+        let result = sidebarSort.sections(rows: rows, pins: pinnedTasks, now: now)
+        cachedSections = result
+        return result
+    }
+    var rows: [Assignment] {
+        if let cachedRows { return cachedRows }
+        candidates = filters.withoutSearch.apply(to: snapshot.tasks, now: now)
+        applySearch()
+        return cachedRows ?? []
+    }
+    var pendingCount: Int { rows.reduce(0) { $0 + ($1.pending ? 1 : 0) } }
     var selectedTask: Assignment? { snapshot.tasks.first { $0.id == selectedID } }
     var globalPinnedTasks: [Assignment] {
-        Self.pinnedOrder(snapshot.tasks.filter { globalPins.contains($0.id) && filters.completion.includes($0) })
+        guard !globalPins.isEmpty else { return [] }
+        return Self.pinnedOrder(snapshot.tasks.filter { globalPins.contains($0.id) && filters.completion.includes($0) })
     }
     var pinnedTasks: [Assignment] {
-        globalPinnedTasks + rows.filter { filterPins.contains($0.id) && !globalPins.contains($0.id) }
+        guard !filterPins.isEmpty else { return globalPinnedTasks }
+        return globalPinnedTasks + rows.filter { filterPins.contains($0.id) && !globalPins.contains($0.id) }
     }
 
     private static func pinnedOrder(_ tasks: [Assignment]) -> [Assignment] {
@@ -215,12 +293,16 @@ final class AssignmentStore: ObservableObject {
     var currentLesson: SchoolLesson? { snapshot.timetable?.current(at: now) }
     var nextLesson: SchoolLesson? { snapshot.timetable?.next(after: now) }
     var timetableCoversToday: Bool { snapshot.timetable?.covers(now) == true }
+    private var cachedCourses: [(id: String, label: String)]?
     var courses: [(id: String, label: String)] {
+        if let cachedCourses { return cachedCourses }
         var values = [String: String]()
         for task in snapshot.tasks { values[task.course] = task.subject }
-        return values.map { (id: $0.key, label: $0.value) }.sorted {
+        let result = values.map { (id: $0.key, label: $0.value) }.sorted {
             $0.label.localizedStandardCompare($1.label) == .orderedAscending
         }
+        cachedCourses = result
+        return result
     }
 
     var inSchedule: Bool { Self.inSchedule(at: now) }
@@ -299,16 +381,19 @@ final class AssignmentStore: ObservableObject {
     }
 
     func pulse() {
-        now = Date()
+        let current = Date()
+        if snapshot.needsClockUpdate(from: now, to: current) {
+            now = current
+            keepSelection()
+        }
         if !loading { assistant.update(snapshot.tasks) }
-        keepSelection()
         publishWidgets()
         if !requesting && !settingsOpen && !schoolLoginOpen {
-            if process == nil, automatic, now >= reconnectAt {
+            if process == nil, automatic, current >= reconnectAt {
                 do { try connect() }
                 catch {
                     syncIssue = error.localizedDescription
-                    reconnectAt = now.addingTimeInterval(30)
+                    reconnectAt = current.addingTimeInterval(30)
                 }
             }
             let canRefresh = automatic && !loading && !needsSetup
@@ -506,12 +591,19 @@ final class AssignmentStore: ObservableObject {
 
     private func updateAttachmentLibrary(force: Bool = false) {
         let folder = attachmentFolder
-        let copies = Set(snapshot.tasks.flatMap { AttachmentLibrary.copies(for: $0, in: root, to: folder) })
-        guard force || copies != plannedAttachmentCopies else { return }
-        plannedAttachmentCopies = copies
+        let root = self.root
+        let tasks = snapshot.tasks
+        let previous = plannedAttachmentCopies
+        attachmentGeneration += 1
+        let generation = attachmentGeneration
         attachmentCopyJob?.cancel()
-        guard !copies.isEmpty else { return }
         attachmentCopyJob = Task.detached(priority: .utility) { [weak self] in
+            var copies = Set<AttachmentCopy>()
+            for task in tasks where !task.attachments.isEmpty {
+                guard !Task.isCancelled else { return }
+                copies.formUnion(AttachmentLibrary.copies(for: task, in: root, to: folder))
+            }
+            guard force || copies != previous else { return }
             var failed: String?
             for copy in copies {
                 guard !Task.isCancelled else { return }
@@ -519,12 +611,13 @@ final class AssignmentStore: ObservableObject {
                 catch { failed = error.localizedDescription }
             }
             guard !Task.isCancelled else { return }
-            await self?.finishAttachmentCopies(to: folder, issue: failed)
+            await self?.finishAttachmentCopies(generation: generation, copies: copies, issue: failed)
         }
     }
 
-    private func finishAttachmentCopies(to folder: URL, issue: String?) {
-        guard attachmentFolder == folder else { return }
+    private func finishAttachmentCopies(generation: Int, copies: Set<AttachmentCopy>, issue: String?) {
+        guard attachmentGeneration == generation else { return }
+        if issue == nil { plannedAttachmentCopies = copies }
         attachmentIssue = issue
     }
 
@@ -544,7 +637,8 @@ final class AssignmentStore: ObservableObject {
            visible.contains(where: { $0.id == selectedID }) ||
             globalPinnedTasks.contains(where: { $0.id == selectedID }) ||
             (linkedAssignmentID == selectedID && selectedTask != nil) { return }
-        selectedID = sidebarSort.sections(rows: visible, pins: pinnedTasks, now: now).first?.tasks.first?.id
+        let next = sidebarSections.first?.tasks.first?.id
+        if selectedID != next { selectAndReveal(next) }
     }
 
     func openWidgetAssignment(_ id: String?) {
@@ -558,7 +652,7 @@ final class AssignmentStore: ObservableObject {
         guard let id = pendingWidgetAssignment, snapshot.tasks.contains(where: { $0.id == id }) else { return }
         pendingWidgetAssignment = nil
         linkedAssignmentID = id
-        selectedID = id
+        selectAndReveal(id)
     }
 
     private func canEdit(_ id: String) -> Bool {
@@ -623,7 +717,8 @@ final class AssignmentStore: ObservableObject {
         let path = WidgetSnapshot.file(in: root)
         guard let encoded = try? data.encoded() else { return }
         let changed = encoded != publishedWidgetData
-        guard force || changed || now >= nextMirrorCheck else { return }
+        let current = Date()
+        guard force || changed || current >= nextMirrorCheck else { return }
         do {
             let mirror = Self.widgetMirror
             let repaired = try WidgetSnapshot.publish(encoded, account: path, mirror: mirror)
@@ -636,7 +731,7 @@ final class AssignmentStore: ObservableObject {
                 WidgetCenter.shared.reloadAllTimelines()
             }
             publishedWidgetData = encoded
-            nextMirrorCheck = now.addingTimeInterval(60)
+            nextMirrorCheck = current.addingTimeInterval(60)
         } catch {
             // Keep the last readable widget snapshot and retry on the next pulse.
         }
@@ -909,8 +1004,8 @@ final class AssignmentStore: ObservableObject {
             var data = try JSONSerialization.data(withJSONObject: request)
             data.append(0x0a)
             try input.write(contentsOf: data)
-            requesting = true
             requestedAction = request["action"] as? String
+            requesting = true
             return true
         } catch {
             disconnected()
@@ -943,17 +1038,22 @@ final class AssignmentStore: ObservableObject {
         switch event.event {
         case "snapshot":
             guard let data = event.data else { return }
-            schoolTasks = data.tasks.filter { CourseVisibility.includes($0.course, $0.subject) }
+            let visibility = CourseVisibility()
+            schoolTasks = data.tasks.filter { visibility.allows($0.course, $0.subject) }
             var resolved = data
-            resolved.timetable?.courses.removeAll { !CourseVisibility.includes($0.title) }
-            resolved.gradeBook?.schoolScores?.removeAll { !CourseVisibility.includes($0.course, $0.subject) }
-            resolved.gradeBook?.records.removeAll { !CourseVisibility.includes($0.course, $0.subject) }
+            resolved.timetable?.courses.removeAll { !visibility.allows($0.title) }
+            resolved.gradeBook?.schoolScores?.removeAll { !visibility.allows($0.course, $0.subject) }
+            resolved.gradeBook?.records.removeAll { !visibility.allows($0.course, $0.subject) }
             resolved.tasks = resolvedTasks()
+            let current = Date()
+            if resolved.tasks != snapshot.tasks || resolved.needsClockUpdate(from: now, to: current) {
+                now = current
+            }
             snapshot = resolved
             if inProgressTask?.isGraded == true { setInProgress(nil) }
-            syncIssue = data.syncError
-            needsLogin = data.requiresLogin
-            loading = false
+            if syncIssue != data.syncError { syncIssue = data.syncError }
+            if needsLogin != data.requiresLogin { needsLogin = data.requiresLogin }
+            if loading { loading = false }
             selectWidgetAssignment()
             keepSelection()
             publishWidgets()
@@ -974,8 +1074,8 @@ final class AssignmentStore: ObservableObject {
         case "finished":
             requesting = false
             requestedAction = nil
-            working = nil
-            loading = false
+            if working != nil { working = nil }
+            if loading { loading = false }
             if event.operation == "configure" || event.operation == "verify" {
                 settingsIssue = event.error
                 if event.error == nil {
@@ -1007,7 +1107,8 @@ final class AssignmentStore: ObservableObject {
                 timetableAfterRequest = false
             }
             let wasQueued = gradePhase == .queued
-            let startGrades = gradePhase.finish(operation: event.operation, requiresLogin: event.requiresLogin == true)
+            let startGrades = (wasQueued || event.operation == "grades") &&
+                gradePhase.finish(operation: event.operation, requiresLogin: event.requiresLogin == true)
             if wasQueued && event.requiresLogin == true { gradeIssue = event.error }
             if startGrades {
                 syncSemesterGrades()
