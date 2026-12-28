@@ -923,6 +923,59 @@ class AccountIsolationTests(unittest.TestCase):
 
 
 class SubmitTests(unittest.TestCase):
+    def test_desktop_text_submission_forwards_answer_and_refreshes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(app, "ROOT", root))
+        self.enterContext(patch.object(app, "AttachmentWorker"))
+        events = self.enterContext(patch.object(desktop_bridge, "emit"))
+        client = MagicMock()
+        client.get.return_value = {"learningTaskState": 2}
+        client._json_request.return_value = {"state": 0, "data": True}
+        self.enterContext(patch.object(app, "check_with_login", side_effect=lambda check: check(client)))
+        self.enterContext(patch.object(desktop_bridge, "snapshot", return_value={
+            "tasks": [{"id": "1", "status": "未提交"}]}))
+        backend = desktop_bridge.DesktopBackend()
+        with patch.object(backend, "synchronize") as refresh, patch.object(backend, "update_snapshot"):
+            backend.handle({"action": "submit", "task": "1", "files": [], "remark": "一\n二"})
+            client._json_request.assert_called_once_with("/api/LearningTask/Save", {}, body={
+                "learningTaskId": "1", "remark": "一\n二", "learningTaskStudentDocuments": []})
+            self.assertIsNone(events.call_args.kwargs["error"])
+            refresh.assert_called_once()
+            client._json_request.reset_mock()
+            backend.handle({"action": "submit", "task": "1", "files": ["data/submissions/2/b.pdf"]})
+            self.assertIn("暂存", events.call_args.kwargs["error"])
+            client._json_request.assert_not_called()
+            client.get.return_value = {"learningTaskState": 3}
+            backend.handle({"action": "submit", "task": "1", "files": [], "remark": "updated"})
+            self.assertIn("覆盖", events.call_args.kwargs["error"])
+            client._json_request.assert_not_called()
+            upload = root / "data/submissions/1/page.pdf"
+            upload.parent.mkdir(parents=True)
+            upload.write_bytes(b"example")
+            client.upload.return_value = {"url": "example.pdf"}
+            backend.handle({"action": "submit", "task": "1", "files": ["data/submissions/1/page.pdf"],
+                            "remark": "updated", "overwrite": True})
+            client._json_request.assert_called_once()
+            saved = client._json_request.call_args.kwargs["body"]
+            self.assertEqual(saved["remark"], "updated")
+            self.assertEqual(saved["learningTaskStudentDocuments"][0]["name"], "page.pdf")
+
+    def test_incomplete_upload_or_concurrent_submission_never_overwrites(self):
+        client = MagicMock()
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "q.pdf"
+            file.write_bytes(b"test")
+            client.get.return_value = {"learningTaskState": 2}
+            client.upload.return_value = {}
+            with self.assertRaisesRegex(school_submit.SubmitError, "附件地址"):
+                school_submit.submit(client, "1", [file], "test")
+            client.upload.return_value = {"url": "example.pdf"}
+            client.get.side_effect = [{"learningTaskState": 2}, {"learningTaskState": 3}]
+            with self.assertRaisesRegex(school_submit.SubmitError, "覆盖"):
+                school_submit.submit(client, "1", [file], "test")
+            client._json_request.assert_not_called()
+
+
     def test_graded_work_cannot_be_uploaded_or_resubmitted(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "answer.pdf"
@@ -937,19 +990,48 @@ class SubmitTests(unittest.TestCase):
                 client.upload.assert_not_called()
                 client._json_request.assert_not_called()
             client = MagicMock()
-            client.get.side_effect = [{"learningTaskState": 3}, {"learningTaskState": 4}]
+            client.get.side_effect = [{"learningTaskState": 2}, {"learningTaskState": 4}]
+            client.upload.return_value = {"url": "test.pdf"}
             with self.assertRaisesRegex(school_submit.SubmitError, "已评分"):
                 school_submit.submit(client, "1", [path])
             client.upload.assert_called_once()
             client._json_request.assert_not_called()
 
-    def test_submit_requires_files_and_task(self):
+    def test_submit_requires_nonempty_answer_or_files_and_task(self):
         with self.assertRaises(school_submit.SubmitError):
             school_submit.check("", ["a.txt"])
         with self.assertRaises(school_submit.SubmitError):
             school_submit.check("1", [])
         with self.assertRaises(school_submit.SubmitError):
             school_submit.check("1", ["/tmp/definitely-missing-file.txt"])
+
+    def test_schoolis_text_only_uses_native_answer_and_no_upload(self):
+        client = MagicMock()
+        client.get.return_value = {"learningTaskState": 2}
+        client._json_request.return_value = {"state": 0, "data": True}
+        answer = "   第一题\n\n2. 🌍\n"
+        self.assertTrue(school_submit.submit(client, "q", [], answer))
+        client.upload.assert_not_called()
+        client.get.assert_called_once_with("/api/LearningTask/GetDetail", learningTaskId="q")
+        client._json_request.assert_called_once_with("/api/LearningTask/Save", {}, body={
+            "learningTaskId": "q", "remark": answer, "learningTaskStudentDocuments": []})
+
+    def test_text_submission_guards_match_schoolis(self):
+        client = MagicMock()
+        for answer in ("", "\n \t", "文" * 1001, "文" * 999 + "🌍", 12):
+            with self.assertRaises(school_submit.SubmitError):
+                school_submit.submit(client, "q", [], answer)
+        client.get.assert_not_called()
+        client.get.return_value = {"learningTaskState": 4}
+        with self.assertRaisesRegex(school_submit.SubmitError, "已评分"):
+            school_submit.submit(client, "q", [], "文" * 998 + "🌍")
+        client._json_request.assert_not_called()
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "example.pdf"
+            file.write_bytes(b"attachment")
+            with self.assertRaisesRegex(school_submit.SubmitError, "1000"):
+                school_submit.submit(client, "q", [file], "a" * 1001)
+            client.upload.assert_not_called()
 
     def test_submit_uploads_then_saves(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -959,7 +1041,8 @@ class SubmitTests(unittest.TestCase):
             client.get.return_value = {"learningTaskState": 3, "isSynchroToMobiled": False}
             client._json_request.return_value = {"state": 0, "data": True}
             with patch.object(school_submit.school, "unwrap", side_effect=lambda value: value.get("data")):
-                school_submit.submit(client, "1000001", [path], "done")
+                client.upload.return_value = {"url": "test.pdf"}
+                school_submit.submit(client, "1000001", [path], "done", overwrite=True)
             client.upload.assert_called_once()
             body = client._json_request.call_args[1]["body"]
             self.assertEqual(body["learningTaskId"], "1000001")
@@ -978,15 +1061,17 @@ class SubmitFormatTests(unittest.TestCase):
 
     def test_heic_is_converted_to_jpeg(self):
         with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / "photo.jpg"
-            source.write_bytes(b"jpeg")
-            subprocess.run(["/usr/bin/sips", "-s", "format", "jpeg", str(source), "--out", str(source)],
-                           capture_output=True, check=False)
+            # Use a real PNG. A file containing only the word "jpeg" always skipped this test.
+            source = Path(__file__).resolve().parents[1] / "Desktop/BookOtter.png"
             heic = Path(folder) / "IMG_0001.heic"
-            made = subprocess.run(["/usr/bin/sips", "-s", "format", "heic", str(source), "--out", str(heic)],
+            subprocess.run(["/usr/bin/sips", "-s", "format", "heic", str(source), "--out", str(heic)],
                                   capture_output=True, check=False)
             if not heic.is_file():
                 self.skipTest("sips cannot write HEIC here")
-            prepared = school_submit.prepare([heic], folder)
+            other = heic.with_suffix(".heif")
+            other.write_bytes(heic.read_bytes())
+            prepared = school_submit.prepare([heic, other], folder)
+            self.assertNotEqual(prepared[0], prepared[1])
+            self.assertTrue(all(path.read_bytes().startswith(b"\xff\xd8") for path in prepared))
             self.assertEqual(prepared[0].suffix.lower(), ".jpg")
             self.assertTrue(prepared[0].is_file())

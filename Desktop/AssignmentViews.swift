@@ -477,13 +477,11 @@ private struct TaskDetail: View {
     let task: Assignment
     @ObservedObject var store: AssignmentStore
     @State private var showOriginal = false
-    @State private var confirmTaskID: String?
 
     var body: some View {
         ScrollViewReader { proxy in
             detailScroll
                 .onChange(of: task.id) { _, _ in
-                    confirmTaskID = nil
                     showOriginal = false
                     proxy.scrollTo("task-start", anchor: .top)
                 }
@@ -576,7 +574,7 @@ private struct TaskDetail: View {
                     .padding(.top, 8)
                 }
                 if !task.isGraded {
-                    submissionSection(task)
+                    SubmissionSection(task: task, store: store).id(task.id)
                 } else if !store.submissionFiles(task.id).isEmpty {
                     Button("Reveal Folder") { store.revealSubmissionFolder(task.id) }
                 }
@@ -593,28 +591,40 @@ private struct TaskDetail: View {
             .id("task-start")
         }
         .accessibilityLabel("Assignment Details")
-        .onChange(of: task.isGraded) { _, graded in
-            if graded { confirmTaskID = nil }
-        }
-        .alert(task.submissionBucket == "submitted" ? "Overwrite this submission?" : "Submit this assignment?",
-               isPresented: Binding(get: { confirmTaskID == task.id && !task.isGraded },
-                                    set: { if !$0 { confirmTaskID = nil } })) {
-            Button("Cancel", role: .cancel) {}
-            Button(task.submissionBucket == "submitted" ? "Overwrite" : "Submit") {
-                guard store.selectedID == task.id else { return }
-                store.submitToSchool(task)
-            }
-        } message: {
-            Text(task.submissionBucket == "submitted"
-                 ? "The files staged here replace the submission already on the school site. The school does not offer a withdraw button."
-                 : "The staged files are uploaded to the school and the task is submitted right away. This cannot be undone from the app.")
-        }
     }
 
-    @ViewBuilder
-    private func submissionSection(_ task: Assignment) -> some View {
+    private func field(_ name: LocalizedStringKey, _ value: String?, overdue: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(name).font(.caption).foregroundStyle(.secondary)
+            Group {
+                if let value, overdue { Text("\(value) · Overdue") }
+                else if let value { Text(value) }
+                else { Text("Not specified") }
+            }
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(overdue ? Color.red : Color.primary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct SubmissionSection: View {
+    @Environment(\.deskTheme) private var theme
+    let task: Assignment
+    @ObservedObject var store: AssignmentStore
+    @State private var answer: String
+    @State private var confirmation: SchoolSubmission?
+
+    init(task: Assignment, store: AssignmentStore) {
+        self.task = task
+        self.store = store
+        _answer = State(initialValue: store.submissionAnswer(for: task.id))
+    }
+
+    var body: some View {
         let working = store.isInProgress(task.id)
         let files = store.submissionFiles(task.id)
+        let submission = SchoolSubmission(task: task, files: files, text: answer)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Submission").font(.headline)
@@ -622,8 +632,29 @@ private struct TaskDetail: View {
                 Toggle("Writing this now", isOn: Binding(get: { working }, set: { store.setInProgress($0 ? task.id : nil) }))
                     .toggleStyle(.switch)
             }
-            Text("Files stay on this Mac until you submit.")
-                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Label("My answer · Schoolis", systemImage: "text.alignleft").font(.callout.weight(.medium))
+                Spacer()
+                Text(verbatim: "\(submission.count) / \(SchoolSubmission.limit)")
+                    .monospacedDigit().foregroundStyle(submission.count > SchoolSubmission.limit ? Color.red : .secondary)
+            }.font(.caption)
+            TextEditor(text: Binding(get: { answer }, set: {
+                answer = $0
+                store.stageAnswer($0, for: task.id)
+            }))
+            .font(.body).scrollContentBackground(.hidden)
+            .frame(minHeight: 74, idealHeight: 86, maxHeight: 136).padding(6)
+            .background(theme.background, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.secondary.opacity(0.22)))
+            .accessibilityLabel("My answer · Schoolis").disabled(store.submitting)
+            if submission.count > SchoolSubmission.limit {
+                Text("Shorten your answer to 1,000 characters. Nothing was cut.")
+                    .font(.caption).foregroundStyle(.red)
+            } else {
+                Text("Submit text, files, or both. Text stays in this app until you quit.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
             HStack(spacing: 8) {
                 Toggle("Auto-collect AirDrops", isOn: $store.watchDownloads)
                     .toggleStyle(.switch).controlSize(.mini)
@@ -633,6 +664,10 @@ private struct TaskDetail: View {
             }
             if let notice = store.dropNotice, store.dropNoticeTask == task.id {
                 Text(LocalizedStringKey(notice)).font(.caption).foregroundStyle(theme.primary)
+            }
+            if files.count > 10 {
+                Text("Schoolis accepts at most 10 files. Remove extra files to submit.")
+                    .font(.caption).foregroundStyle(.red)
             }
             if files.isEmpty {
                 Text("No files yet. Drop them here or use Add Files.").font(.caption).foregroundStyle(.secondary)
@@ -648,6 +683,7 @@ private struct TaskDetail: View {
                             Image(systemName: "xmark.circle")
                         }
                         .buttonStyle(.borderless)
+                        .disabled(store.submitting)
                         .help("Remove from this assignment")
                     }
                 }
@@ -659,9 +695,9 @@ private struct TaskDetail: View {
                 if store.submitting {
                     ProgressView().controlSize(.small)
                 }
-                Button(task.submissionBucket == "submitted" ? "Resubmit (Overwrite)" : "Submit to School") { confirmTaskID = task.id }
+                Button(task.submissionBucket == "submitted" ? "Resubmit (Overwrite)" : "Submit to School") { confirmation = submission }
                     .buttonStyle(.borderedProminent)
-                    .disabled(files.isEmpty || store.submitting)
+                    .disabled(!submission.valid || store.submitting)
             }
             if let notice = store.submitNotices[task.id] {
                 Text(LocalizedStringKey(notice.text)).font(.caption)
@@ -675,20 +711,20 @@ private struct TaskDetail: View {
             store.dropFiles(providers, for: task.id)
             return true
         }
-    }
-
-    private func field(_ name: LocalizedStringKey, _ value: String?, overdue: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(name).font(.caption).foregroundStyle(.secondary)
-            Group {
-                if let value, overdue { Text("\(value) · Overdue") }
-                else if let value { Text(value) }
-                else { Text("Not specified") }
+        .alert(submission.overwrite ? "Overwrite this submission?" : "Submit this assignment?",
+               isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+               presenting: confirmation) { pending in
+            Button("Cancel", role: .cancel) {}
+            Button(pending.overwrite ? "Overwrite" : "Submit", role: pending.overwrite ? .destructive : nil) {
+                store.submitToSchool(pending)
             }
-            .font(.callout.weight(.semibold))
-            .foregroundStyle(overdue ? Color.red : Color.primary)
+        } message: { pending in
+            Text("\(pending.hasText ? pending.count : 0) characters · \(pending.files.count) files") +
+                Text(verbatim: "\n") +
+                (pending.overwrite
+                    ? Text("This replaces the entire previous answer and all its files, including anything left out here.")
+                    : Text("This sends your answer to the school immediately. You cannot undo it in the app."))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

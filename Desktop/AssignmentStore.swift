@@ -12,6 +12,31 @@ private struct BackendEvent: Decodable {
     let stage: String?
 }
 
+struct SchoolSubmission {
+    static let limit = 1000
+    let taskID: String
+    let overwrite: Bool
+    let files: [URL]
+    let answer: String
+
+    init(task: Assignment, files: [URL], text: String) {
+        taskID = task.id
+        overwrite = task.submissionBucket == "submitted"
+        self.files = files
+        answer = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    var count: Int { answer.utf16.count }
+    var hasText: Bool { !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var valid: Bool { count <= Self.limit && files.count <= 10 && (hasText || !files.isEmpty) }
+
+    func request(root: URL) -> [String: Any] {
+        let relative = files.map { $0.path.replacingOccurrences(of: root.path + "/", with: "", options: .anchored) }
+        return ["action": "submit", "task": taskID, "files": relative,
+                "remark": hasText ? answer : "", "overwrite": overwrite]
+    }
+}
+
 enum GradeSyncPhase {
     case idle, queued, summary, records, projects
 
@@ -93,6 +118,8 @@ final class AssignmentStore: ObservableObject {
     @Published private(set) var submitNotices: [String: SubmitNotice] = [:]
     @Published private(set) var dropNoticeTask: String?
     private var pendingSubmitID: String?
+    // Keep unsent text across selection changes without publishing every keystroke to the entire window.
+    private var submissionAnswers: [String: String] = [:]
     @Published var watchDownloads: Bool {
         didSet {
             defaults.set(watchDownloads, forKey: "watchDownloadsForAirDrop")
@@ -811,13 +838,17 @@ final class AssignmentStore: ObservableObject {
                 added += 1
             } catch { skipped += 1 }
         }
-        if added > 0 { submissionRevision += 1 }
+        if added > 0 {
+            submitNotices[id] = nil
+            submissionRevision += 1
+        }
         return (added, skipped)
     }
 
     func removeSubmissionFile(_ url: URL, from id: String) {
-        guard canEdit(id) else { return }
+        guard canEdit(id), pendingSubmitID != id else { return }
         try? FileManager.default.removeItem(at: url)
+        submitNotices[id] = nil
         submissionRevision += 1
     }
 
@@ -843,14 +874,23 @@ final class AssignmentStore: ObservableObject {
         }
     }
 
-    func submitToSchool(_ task: Assignment, remark: String = "") {
-        guard canEdit(task.id) else { return }
-        let files = submissionFiles(task.id)
-        guard !files.isEmpty else {
-            submitNotices[task.id] = SubmitNotice(text: "Add at least one file before submitting.", ok: false)
+    func submissionAnswer(for id: String) -> String { submissionAnswers[id] ?? "" }
+
+    func stageAnswer(_ text: String, for id: String) {
+        submissionAnswers[id] = text.isEmpty ? nil : text
+        if submitNotices[id] != nil { submitNotices[id] = nil }
+    }
+
+    func submitToSchool(_ submission: SchoolSubmission) {
+        let id = submission.taskID
+        guard !submitting, selectedID == id,
+              let task = snapshot.tasks.first(where: { $0.id == id }), !task.isGraded else { return }
+        guard submission.valid, submission.files == submissionFiles(id),
+              submission.answer == SchoolSubmission(task: task, files: submission.files, text: submissionAnswer(for: id)).answer,
+              submission.overwrite == (task.submissionBucket == "submitted") else {
+            submitNotices[id] = SubmitNotice(text: "Submission changed. Review the answer and files, then confirm again.", ok: false)
             return
         }
-        guard !submitting else { return }
         if process == nil {
             do { try connect() } catch {
                 submitNotices[task.id] = SubmitNotice(text: error.localizedDescription, ok: false)
@@ -860,11 +900,12 @@ final class AssignmentStore: ObservableObject {
         submitting = true
         pendingSubmitID = task.id
         submitNotices[task.id] = nil
-        let relative = files.map { $0.path.replacingOccurrences(of: root.path + "/", with: "") }
-        if !send(["action": "submit", "task": task.id, "files": relative, "remark": remark]) {
+        if !send(submission.request(root: root)) {
             submitting = false
             pendingSubmitID = nil
-            submitNotices[task.id] = SubmitNotice(text: "The sync service stopped. Try again.", ok: false)
+            if submitNotices[id] == nil {
+                submitNotices[id] = SubmitNotice(text: "The sync service stopped. Try again.", ok: false)
+            }
         }
     }
 
@@ -1015,6 +1056,11 @@ final class AssignmentStore: ObservableObject {
 
     private func disconnected() {
         guard process != nil else { return }
+        if let id = pendingSubmitID {
+            submitting = false
+            pendingSubmitID = nil
+            submitNotices[id] = SubmitNotice(text: "Submission status unknown. Check the school site before resubmitting.", ok: false)
+        }
         if requestedAction == "configure" || requestedAction == "verify" {
             settingsIssue = "The sync service stopped. Try verifying again."
         }

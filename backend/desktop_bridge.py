@@ -596,9 +596,13 @@ class DesktopBackend:
                 emit("working", operation="submit")
                 staged = []
                 root_path = os.path.realpath(self.root)
+                task_id = request.get("task")
+                if not isinstance(task_id, str) or not task_id.strip() or task_id in (".", "..") or "/" in task_id:
+                    raise school.SyncError("缺少有效的任务编号，无法提交。")
+                staging = os.path.join(root_path, "data", "submissions", task_id)
                 for name in request.get("files") or []:
                     path = os.path.realpath(name if os.path.isabs(name) else os.path.join(root_path, name))
-                    if not path.startswith(root_path + os.sep):
+                    if os.path.dirname(path) != staging:
                         raise school.SyncError("只能提交暂存目录里的文件。")
                     staged.append(path)
                 with school.lock(self.root, "submit"):
@@ -609,7 +613,8 @@ class DesktopBackend:
                     if target["status"] == "已批改":
                         raise school.SyncError("这项作业已评分，无法再次提交。")
                     school.check_with_login(lambda client: submit_task(
-                        client, request.get("task"), staged, request.get("remark") or ""))
+                        client, task_id, staged, request.get("remark") or "",
+                        overwrite=request.get("overwrite") is True))
                 try:
                     self.synchronize(now, manual=True)
                 except school.SyncError:
