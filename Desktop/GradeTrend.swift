@@ -2,6 +2,7 @@ import SwiftUI
 import Charts
 
 struct GradeTrend: View {
+    @Environment(\.deskTheme) private var theme
     struct Point: Identifiable {
         let day: Date
         let group: String
@@ -68,7 +69,7 @@ struct GradeTrend: View {
                 let dates = (0..<tickCount).map { n in series[n * (series.count - 1) / max(1, tickCount - 1)].day }
                 Chart(series) { sample in
                     LineMark(x: .value("Date", sample.day), y: .value("Score", sample.value))
-                        .foregroundStyle(jade).symbol(.circle)
+                        .foregroundStyle(theme.primary).symbol(.circle)
                     if selection != nil && sample.day == point.day {
                         RuleMark(x: .value("Date", sample.day)).foregroundStyle(.secondary.opacity(0.5))
                     }

@@ -40,10 +40,10 @@ enum DocumentText {
         guard !cleaned.isEmpty else {
             throw AssistantError.message("No text could be read from \(url.lastPathComponent). It may be a scan; attach page images instead.")
         }
-        if MarkdownFile.accepts(url), cleaned.count > maxCharacters {
-            throw AssistantError.message("This Markdown attachment exceeds 90,000 characters. Split it into smaller files before generating.")
+        if cleaned.count > maxCharacters {
+            throw AssistantError.message("This attachment exceeds 90,000 characters. Split it into smaller files before generating.")
         }
-        return String(cleaned.prefix(maxCharacters))
+        return cleaned
     }
 
     private static func pdf(_ url: URL) throws -> String {

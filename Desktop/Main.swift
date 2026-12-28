@@ -8,6 +8,7 @@ private final class AppLifecycle: NSObject, NSApplicationDelegate {
     let timetablePanel = TimetablePanelController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppIconChoice.restore()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake),
             name: NSWorkspace.didWakeNotification, object: nil)
     }
@@ -34,7 +35,7 @@ private final class AppLifecycle: NSObject, NSApplicationDelegate {
 struct HomeworkApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycle.self) private var lifecycle
     @AppStorage("interfaceLanguage") private var interfaceLanguage = "zh-Hans"
-    @AppStorage("appearanceTheme") private var theme = "otter"
+    @AppStorage("appearanceTheme") private var theme: DeskTheme = .otter
     @AppStorage("showTimetableInMenuBar") private var showTimetableInMenuBar = false
     @State private var widgetEditor: EditableWidgetSlot?
     @StateObject private var store: AssignmentStore
@@ -45,15 +46,7 @@ struct HomeworkApp: App {
         signal(SIGPIPE, SIG_IGN)
         let preferences = UserDefaults.standard
         preferences.register(defaults: ["interfaceLanguage": "zh-Hans"])
-        if !preferences.bool(forKey: "creatureThemesIntroduced") {
-            if preferences.object(forKey: "appearanceTheme") == nil {
-                preferences.set("otter", forKey: "appearanceTheme")
-            }
-            if preferences.object(forKey: "appearanceIcon") == nil {
-                preferences.set("bookOtter", forKey: "appearanceIcon")
-            }
-            preferences.set(true, forKey: "creatureThemesIntroduced")
-        }
+        AppIconChoice.prepare(preferences)
         Accounts.prepare()
         let instance = AssignmentStore(root: Accounts.activeRoot, resources: Bundle.main.resourceURL)
         _store = StateObject(wrappedValue: instance)
@@ -69,20 +62,21 @@ struct HomeworkApp: App {
                 case .grades: GPAWindow(store: store)
                 }
             }
-            .modifier(AppearanceSurface())
             .sheet(item: $widgetEditor) { slot in
                 VStack(alignment: .leading, spacing: 16) {
                     WidgetContentPicker(slot: slot, store: store)
                     Button("Done") { widgetEditor = nil }.keyboardShortcut(.defaultAction)
                 }.padding(24).frame(minWidth: 320)
+                    .modifier(AppearanceSurface())
                     .environment(\.locale, Locale(identifier: interfaceLanguage))
             }
             .sheet(isPresented: $store.settingsOpen) {
                 AssignmentSettings(store: store, assistant: assistant)
+                    .modifier(AppearanceSurface())
                     .environment(\.locale, Locale(identifier: interfaceLanguage))
             }
-            .preferredColorScheme(theme == "classic" ? nil : .light)
-            .tint(jade)
+            .modifier(AppearanceSurface())
+            .onChange(of: theme) { _, _ in store.publishWidgets() }
             .environment(\.locale, Locale(identifier: interfaceLanguage))
             .onAppear(perform: connect)
             .onOpenURL { url in
@@ -140,7 +134,6 @@ struct HomeworkApp: App {
     }
 
     private func connect() {
-        AppIconChoice.apply(UserDefaults.standard.string(forKey: "appearanceIcon") ?? "bookOtter")
         lifecycle.store = store
         let open = openWindow
         lifecycle.timetablePanel.attach(store: store) { [weak store] in

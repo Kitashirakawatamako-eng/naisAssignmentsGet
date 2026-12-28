@@ -11,6 +11,7 @@ func planGPA(_ value: Double) -> String {
 }
 
 struct RemainingTable: View {
+    @Environment(\.deskTheme) private var theme
     let models: [RemainingCourse]
     let fullSnapshot: Bool
     @Binding var goal: GoalSettings
@@ -68,7 +69,7 @@ struct RemainingTable: View {
                 .textFieldStyle(.roundedBorder).monospacedDigit().controlSize(.large)
             Button("Keep \(planGPA(current))") { choose(current) }
             if current < 4 && (limit ?? 0) + 1e-10 >= 4 {
-                Button("Aim for 4.00") { goal.target = "4.00" }.tint(jade)
+                Button("Aim for 4.00") { goal.target = "4.00" }.tint(theme.primary)
             }
             if let limit {
                 Button("Best possible \(planGPA(limit))") { choose(limit) }
@@ -88,7 +89,7 @@ struct RemainingTable: View {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 if possible {
                     Text("Follow this plan for a GPA of \(planGPA(plan.projection))")
-                        .font(.title2.weight(.semibold)).foregroundStyle(jade)
+                        .font(.title2.weight(.semibold)).foregroundStyle(theme.primary)
                 } else {
                     Text("The target of \(planGPA(target)) is out of reach. The current best is \(planGPA(plan.reachable)).")
                         .font(.title2.weight(.semibold))
@@ -195,7 +196,7 @@ struct RemainingTable: View {
                     }.buttonStyle(.plain).help(m.course.name)
                     tasks(row)
                     exam(row)
-                    pointsChange(m, projected: row.points)
+                    pointsChange(m, projected: row.points, tint: theme.primary)
                 }
                 if opened {
                     RemainingDetail(row: row, settings: settings(row.id), locked: Binding(get: {
@@ -234,25 +235,26 @@ struct RemainingTable: View {
     @ViewBuilder private func exam(_ row: RemainingPlan.Row) -> some View {
         if row.model.active && row.model.examWeight > 0 {
             HStack(spacing: 10) {
-                ProgressView(value: row.rate, total: 100).tint(jade).frame(width: 84)
+                ProgressView(value: row.rate, total: 100).tint(theme.primary).frame(width: 84)
                     .accessibilityHidden(true)
                 Text(verbatim: "\(scoreText(row.examGoal)) / \(scoreText(row.examMaximum))")
-                    .font(.system(size: 16, weight: .semibold, design: .rounded)).foregroundStyle(jade)
+                    .font(.system(size: 16, weight: .semibold, design: .rounded)).foregroundStyle(theme.primary)
                     .frame(minWidth: 80, alignment: .trailing)
             }.help("Exact target \(rateText(row.rate))")
         } else { Text(verbatim: "—").foregroundStyle(.secondary) }
     }
 }
 
-func pointsChange(_ model: RemainingCourse, projected: Double?) -> some View {
+func pointsChange(_ model: RemainingCourse, projected: Double?, tint: Color) -> some View {
     let before = model.course.points ?? 0
     let after = projected ?? before
     return Text(verbatim: projected == nil ? "—" : "\(scoreText(before)) → \(scoreText(after))")
-        .foregroundStyle(before == after ? Color.secondary : before < after ? jade : Color.orange)
+        .foregroundStyle(before == after ? Color.secondary : before < after ? tint : Color.orange)
         .monospacedDigit()
 }
 
 private struct RemainingDetail: View {
+    @Environment(\.deskTheme) private var theme
     let row: RemainingPlan.Row
     @Binding var settings: RemainingSettings
     @Binding var locked: Bool
@@ -277,10 +279,10 @@ private struct RemainingDetail: View {
                 if model.examWeight > 0 {
                     if model.taskWeight > 0 {
                         Text("If each task earns \(rateText(row.taskRate)), you need \(rateText(row.rate)) on the final for \(scoreText(row.points)) course points.")
-                            .foregroundStyle(jade).fontWeight(.medium)
+                            .foregroundStyle(theme.primary).fontWeight(.medium)
                     } else {
                         Text("You need \(rateText(row.rate)) on the final for \(scoreText(row.points)) course points.")
-                            .foregroundStyle(jade).fontWeight(.medium)
+                            .foregroundStyle(theme.primary).fontWeight(.medium)
                     }
                     ForEach(model.finals) { item in
                         HStack {

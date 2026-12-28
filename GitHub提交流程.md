@@ -13,7 +13,7 @@
 1. 同步主干
 
    ```sh
-   cd '/Users/fangyiyang/Desktop/工具箱/SP_Assignments'
+   cd "$(git rev-parse --show-toplevel)"
    git fetch origin
    git switch main && git pull --ff-only
    ```

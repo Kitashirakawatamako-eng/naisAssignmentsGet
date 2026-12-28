@@ -42,6 +42,7 @@ struct GoalSettings: Codable, Equatable {
 }
 
 struct GPAPlanner: View {
+    @Environment(\.deskTheme) private var theme
     let entries: [GoalCourse]
     let models: [RemainingCourse]
     let fullSnapshot: Bool
@@ -122,7 +123,7 @@ struct GPAPlanner: View {
                 manual
             }
         }
-        .padding(18).background(panel, in: RoundedRectangle(cornerRadius: 12))
+        .padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var manual: some View {
@@ -140,7 +141,7 @@ struct GPAPlanner: View {
             let complete = missing.isEmpty && invalid.isEmpty && !entries.isEmpty
             HStack(spacing: 20) {
                 metric("Current GPA", current)
-                metric("Forecast GPA", complete ? estimate?.average : nil, color: jade)
+                metric("Forecast GPA", complete ? estimate?.average : nil, color: theme.primary)
                 metric("Gap to goal", complete ? plan.map { max(0, (goal.targetValue ?? 0) - $0.current) } : nil)
                 metric("Weighted limit", goal.prior.flatMap { GoalCourse.maximum(entries, prior: $0) })
             }
@@ -195,13 +196,13 @@ struct GPAPlanner: View {
 
     @ViewBuilder private func recommendation(_ plan: SemesterGoal, target: Double) -> some View {
         if plan.current + 1e-10 >= target {
-            Label("Forecast meets the target", systemImage: "checkmark.circle.fill").foregroundStyle(jade)
+            Label("Forecast meets the target", systemImage: "checkmark.circle.fill").foregroundStyle(theme.primary)
         } else if plan.ceiling + 1e-10 < target {
             Label("The available grade tiers cannot reach this goal.", systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.orange)
         } else {
             HStack {
-                Label("Planned GPA \(number(plan.projection))", systemImage: "scope").font(.headline).foregroundStyle(jade)
+                Label("Planned GPA \(number(plan.projection))", systemImage: "scope").font(.headline).foregroundStyle(theme.primary)
                 Spacer()
                 Picker("Strategy", selection: Binding(get: { goal.fewestCourses == true }, set: { goal.fewestCourses = $0 })) {
                     Text("Smallest max increase").tag(false)
@@ -263,13 +264,13 @@ struct GPAPlanner: View {
                     .accessibilityLabel(Text(verbatim: course.name) + Text(" Forecast %"))
                     if let before = course.points, let after = predicted?.points {
                         Text(verbatim: before == after ? number(before) : "\(number(before)) → \(number(after))")
-                            .foregroundStyle(before == after ? Color.primary : after > before ? jade : Color.orange)
+                            .foregroundStyle(before == after ? Color.primary : after > before ? theme.primary : Color.orange)
                     } else { Text(verbatim: "—").foregroundStyle(.secondary) }
                     Button {
                         if locked { goal.lockedCourses.remove(course.id) } else { goal.lockedCourses.insert(course.id) }
                     } label: {
                         Image(systemName: locked ? "lock.fill" : "lock.open").frame(width: 24)
-                            .foregroundStyle(locked ? jade : Color.secondary)
+                            .foregroundStyle(locked ? theme.primary : Color.secondary)
                     }.buttonStyle(.plain).help(locked ? "Unlock this course" : "Hold at the current grade")
                 }
             }

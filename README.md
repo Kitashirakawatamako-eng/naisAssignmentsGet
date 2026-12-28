@@ -28,15 +28,22 @@
 
 - 在任务详情打开 **Submission → Writing this now**，把这一项标记为「正在写」。列表里会出现铅笔标记。
 - **Add Files…** 可一次选多个文件，也可以直接把文件拖进详情页。文件只复制到本机 `data/submissions/<任务>/`，不会上传。
-- 每次生成的草稿按「AI Homework/科目/作业」分文件夹保存，长文档的分批结果会拼在同一份草稿里。
+- **我的回答 · 校宝文字提交** 支持纯文字、纯附件或两者一起交。文字上限按校宝的 1000 字计算，换行保留，表情可能占两格。切换作业时各自的输入会保留到退出应用。
 - 打开 **设置 → Collect AirDropped files** 后，标记期间新出现在「下载」里的文件（隔空投送默认落点）会自动加进当前作业。
-- 准备好后点 **Submit to School**：应用会先把文件上传到学校，再按学校的提交流程直接提交这份作业，成功后自动重新同步状态。确认框点取消就不会提交。
+- 点 **提交到学校** 后核对字数和附件数。确认后才会提交并同步状态。**重新提交会覆盖上次所有文字和附件**，要保留的内容请一并放入本次提交。已评分作业保持只读。
+
+## 用 AI 助手修改答案
+
+1. 选中作业，按原卷顺序勾选附件，也可用上下箭头调整。草稿按「AI Homework/科目/作业」存放。助手会按原卷章节、题号和小问顺序作答，把解答放在对应题目下。多文件草稿开头有可点击的目录。
+2. 在 **额外要求** 或 **想怎么改？** 中输入要求。生成前勾选 **保留此次提示词文本**，以后可在任意作业里点 **常用提示词** 追加到输入框。可以编辑后再发，也可以删除已保存的提示词。
+3. 每份新答案生成后的一小时内，点 **基于此版修改**，或在 **历史回答** 中选该版本旁的 **继续修改**。展开 **对话记录** 可回看这条对话里的要求和各版答案。输入改动后点 **生成修改版**，新版另存，原版保留。同名作业和从其他版本开始的修改各自独立。
+4. 一小时按每版的生成时间单独计算。应用运行时清理过期对话，退出期间到期的记录在下次启动时清理。过期后仍可阅读和导出原答案。手动保存的常用提示词不随对话过期，只在当前校宝账号中使用。
 
 ## 在应用内读 Markdown
 
 在 **AI 助手 → 打开 Markdown…** 或按 **⌘O**，可一次选择多份文件。新生成的草稿会自动打开。每份文档有独立的标签页和阅读位置，拖出标签即可并排对照。
 
-在 **AI 助手 → 历史回答** 按日期浏览、按科目筛选，或按 **⌘F** 搜索作业标题和回答正文。搜索会显示命中词附近的原文。选中作业后点「同题回答」即可查看同科目、同标题的版本，按文件修改时间从早到晚编号，最新的排在前面。点卡片阅读，点右侧「…」导出或在访达中显示。旧草稿保留在原位置，查找记录只在本机进行。
+在 **AI 助手 → 历史回答** 按日期浏览、按科目筛选，或按 **⌘F** 搜索作业标题和回答正文。搜索会显示命中词附近的原文。当前作业有历史记录时，点击「查看这份作业的回答」即可查看同科目、同标题的版本。版本按文件修改时间从早到晚编号，最新的排在前面。点「查看全部回答」返回完整列表。点卡片阅读，点右侧「…」导出或在访达中显示。旧草稿保留在原位置，查找记录只在本机进行。
 
 工具栏可切换阅读和源码。用 **⌘+ / ⌘−** 放大缩小、**⌘0** 恢复原大小、**⌘F** 查找、**⌘R** 重新读取文件。公式由应用内置的 KaTeX 离线排版，支持 `$…$`、`$$…$$`、`\(…\)` 和 `\[…\]`。草稿与导出文件均保留原始 Markdown 和 LaTeX。
 
@@ -44,8 +51,15 @@
 
 - **设置 → 学校账号** 可以添加多个账号。每个账号的登录会话、作业、成绩、附件和报告都保存在 `Users/<账号>/`，互相看不到；自动登录凭据在钥匙串里也按账号分开。切换账号会重启应用。
 - 校宝同步通过 `naisstu.schoolis.cn` 进行，附件只从 `*.schoolis.cn` 下载。使用 AI 助手时会按下方说明连接你配置的服务。
-- 作业助手里可以填「额外要求」（例如只写答案、每题三行、用中文解释），按作业分别记住，生成时会附在系统提示词里。
-- 作业助手默认关闭。**设置 → AI 助手** 可选 Google Gemini，或任何兼容 OpenAI `/chat/completions` 的服务：填自己的 Base URL、模型名和 Key，密钥按提供商分别存在钥匙串。PDF 和图片会先在本机渲染成页面图再发给模型，模型自己读题、图和表格；页数多时按每 4 页一批分次发送，相邻批次重叠 1 页，跨页的题不会被切断；最多 24 页。PPTX/PPT/DOCX/XLSX 在装了 LibreOffice 时会整页转成图片；没装时 PPTX 会把幻灯片里的图片按原图发送，并附上文字。RTF 与纯文本仍抽成文字。只有你点 **生成** 时，当次作业正文和所选文件才会发给你选的那家。
+- **设置 → AI 助手** 支持 Google Gemini 和兼容 OpenAI 的服务。密钥按服务商保存在本机钥匙串中。额外要求按作业记住，跨作业复用需手动保存常用提示词。
+- 点 **生成** 会将作业正文、额外要求和所选文件内容发送到所选服务。点 **生成修改版** 会发送原作业正文、文件名、选中的上一版答案、同一条对话近一小时的要求和本次修改要求，原附件不会自动重传。生成和修改都不会向校宝提交作业。
+- PDF 和图片会在本机转为页面图。长文档每批最多 8 页，邻批重叠 1 页，并承接前一批的结尾。一次最多 40 页，超出时会在发送前提示拆分。Office 文件可用 LibreOffice 整页渲染，未安装时会提取文字，幻灯片还会提取内嵌图片。提取的文字每份最多 9 万字符。
+
+## 主题和图标
+
+在 **设置 → 外观** 选择主题。小水獭、古生物海湾和海洋白使用浅色界面，经典玉绿跟随系统深浅色。菜单栏和悬浮课表会按系统外观调整强调色。
+
+首次使用时，程序坞显示抱书水獭。选择主题时会切换到配套图标，随后可以单独改选图标。像素小水獭和像素奇虾共用「图标背景」开关，关闭后使用透明底。应用重启后会恢复上次的选择。访达始终使用应用包内的抱书水獭图标。
 
 ## 本机文件
 
@@ -107,14 +121,16 @@ Deadline reminders default to 24 hours before the due date. Allow notifications 
 
 Click a reminder or **AI Assistant**, select the assignment and necessary files, and click **Generate**. This sends the assignment text, any extra requirements and selected file contents to your chosen provider. Review the draft in the app’s Markdown reader before submitting.
 
-Answers are saved as Markdown drafts in the app data directory under **AI Homework/**. Open **Answer history** and press **⌘F** to search titles, subjects and answer text on this Mac. Filter by subject or use **Same assignment** for matching subjects and titles. Versions are numbered by file modification time, newest shown first. Use **Export…** or **Show in Finder**, and review before submitting yourself. Missing information is identified instead of invented. Cancel stops the request; errors and incomplete responses do not save an answer file.
+Use the arrows to order files. Multi-file drafts start with a linked table of contents. Select **Keep this prompt for future conversations** to reuse an editable prompt from **Saved prompts** on this account.
 
-## Appearance (local version 1.3.0)
+For one hour after each new answer, choose **Revise answer** in history. A revision sends the teacher’s instructions, filenames, selected answer and recent requests from that branch to the chosen provider. It saves a separate version and leaves the original files on your Mac. Expiry removes the conversation context. Answer files and saved prompts remain available.
+
+In the assignment’s **Submission** section, enter up to 1,000 characters under **My answer · Schoolis**, add files, or do both. Review the confirmation carefully. Resubmitting replaces all previous text and attachments.
+
+Answers are saved as Markdown drafts in the app data directory under **AI Homework/**. Open **Answer history** and press **⌘F** to search titles, subjects and answer text on this Mac. Filter by subject or use **Answers for this assignment** when the current assignment has saved answers with the same subject and title. Versions are numbered by file modification time, newest shown first. Use **Export…** or **Show in Finder**, and review before submitting yourself. Missing information is identified instead of invented. Cancel stops the request; errors and incomplete responses do not save an answer file.
+
+## Appearance
 
 Open **Settings → Appearance** to choose your theme and Dock icon. A theme selects its matching icon, which you can change separately. The app restores your chosen Dock icon on launch. Finder uses the bundled icon so theme changes leave the signed app and widget extension intact.
 
-## Creature themes (local version 1.4.0)
-
-**Settings → Appearance** now includes **Little Otter** (cream surfaces, clear-water blue/teal accents, a floating pixel otter with a gently curved tail) and **Fossil Cove** (fossil ivory, moss green, sandstone accents, the preserved monochrome curled Anomalocaris). Both use flat colors, transparent mascot icons, and matching header mascots. Ocean White and Classic Jade remain available. Selecting a theme selects its matching icon; the icon can also be chosen separately. Little Otter is the default. The app remembers your theme and icon choices.
-
-Little Otter and Fossil Cove include solid white backgrounds inside their rounded pixel icons. Toggle **Icon background** in Appearance to choose the white tile or transparent mascot. Page backgrounds remain solid colors. All artwork is bundled locally.
+**Little Otter**, **Fossil Cove** and **Ocean White** use light colors. **Classic Jade** follows system appearance. New installations start with the Little Otter theme and the Notebook Otter Dock icon. **Pixel Otter** and **Pixel Anomalocaris** share the **Icon background** setting. Turn it off for transparent artwork. All artwork is bundled locally.

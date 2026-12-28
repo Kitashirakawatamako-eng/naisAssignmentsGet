@@ -53,6 +53,7 @@ struct LanguageSettings: View {
 }
 
 struct TimetableWindow: View {
+    @Environment(\.deskTheme) private var theme
     @ObservedObject var store: AssignmentStore
     @State private var range = TimetableRange.today
 
@@ -83,8 +84,8 @@ struct TimetableWindow: View {
             .padding(.horizontal, 22)
             .padding(.top, 16)
             .padding(.bottom, 14)
-            .background(headerDecoration)
-        .overlay(alignment: .bottom) { if oceanTheme { Rectangle().fill(oceanBlue).frame(height: 2) } }
+            .background(theme.header)
+            .overlay(alignment: .bottom) { if theme != .classic { Rectangle().fill(theme.accent).frame(height: 2) } }
 
             HStack(alignment: .top, spacing: 10) {
                 LessonStatus(caption: "Current Class", lesson: store.currentLesson, now: store.now,
@@ -137,8 +138,7 @@ struct TimetableWindow: View {
             .padding(.horizontal, 22).frame(height: 32)
         }
         .frame(minWidth: 850, minHeight: 560)
-        .background(backdrop)
-        .tint(jade)
+        .background(theme.background)
     }
 
     private func rangeLabel(_ days: [Date]) -> String {
@@ -172,17 +172,18 @@ struct TimetableWindow: View {
 }
 
 private struct DayLessonRow: View {
+    @Environment(\.deskTheme) private var theme
     let course: SchoolLesson
     let now: Date
 
     var body: some View {
         let active = course.contains(now)
         HStack(spacing: 14) {
-            Text(course.timeRange).monospacedDigit().foregroundStyle(active ? jade : .secondary)
+            Text(course.timeRange).monospacedDigit().foregroundStyle(active ? theme.primary : .secondary)
                 .frame(width: 112, alignment: .leading)
             Text(course.title).fontWeight(.semibold)
             if course.temporary { Text("Temporary Class").font(.caption).foregroundStyle(.secondary) }
-            if active { Text("In Progress").font(.caption.weight(.semibold)).foregroundStyle(jade) }
+            if active { Text("In Progress").font(.caption.weight(.semibold)).foregroundStyle(theme.primary) }
             Spacer()
             if let teacher = course.teacher { Text(teacher).foregroundStyle(.secondary).lineLimit(1) }
             if let room = course.room {
@@ -193,12 +194,13 @@ private struct DayLessonRow: View {
         }
         .font(.callout)
         .padding(.horizontal, 13).padding(.vertical, 10)
-        .background(active ? jade.opacity(0.13) : panel, in: RoundedRectangle(cornerRadius: 7))
+        .background(active ? theme.primary.opacity(0.13) : theme.surface, in: RoundedRectangle(cornerRadius: 7))
         .accessibilityElement(children: .combine)
     }
 }
 
 private struct WeekGrid: View {
+    @Environment(\.deskTheme) private var theme
     let days: [Date]
     let timetable: Timetable
     let now: Date
@@ -219,10 +221,10 @@ private struct WeekGrid: View {
                         Text(Beijing.weekday(column.day)).font(.callout.weight(.semibold))
                         Text(Beijing.shortDay(column.day)).font(.caption)
                     }
-                    .foregroundStyle(isToday ? jade : .secondary)
+                    .foregroundStyle(isToday ? theme.primary : .secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .background(isToday ? jade.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                    .background(isToday ? theme.primary.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                 }
             }
             if times.isEmpty {
@@ -255,13 +257,14 @@ private struct WeekGrid: View {
         }
         .padding(7)
         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-        .background(course.contains(now) ? jade.opacity(0.13) : panel, in: RoundedRectangle(cornerRadius: 7))
+        .background(course.contains(now) ? theme.primary.opacity(0.13) : theme.surface, in: RoundedRectangle(cornerRadius: 7))
         .help([course.title, course.timeRange, course.teacher, course.room].compactMap { $0 }.joined(separator: " · "))
         .accessibilityElement(children: .combine)
     }
 }
 
 struct LessonStatus: View {
+    @Environment(\.deskTheme) private var theme
     let caption: LocalizedStringKey
     let lesson: SchoolLesson?
     let now: Date
@@ -272,7 +275,7 @@ struct LessonStatus: View {
     var body: some View {
         // A menu extra inherits the menu bar's appearance, independently of the main window.
         let highlighted = active && lesson != nil
-        let accent = scheme == .dark ? Color(red: 0.45, green: 0.86, blue: 0.82) : Color(red: 0.04, green: 0.38, blue: 0.38)
+        let accent = theme.systemAccent(in: scheme)
         VStack(alignment: .leading, spacing: 5) {
             Label(caption, systemImage: active ? "clock.fill" : "arrow.right.circle")
                 .font(.callout.weight(.semibold)).foregroundStyle(highlighted ? accent : .primary.opacity(0.8))
@@ -307,6 +310,8 @@ struct TimetableMenuLabel: View {
 }
 
 struct TimetableMenu: View {
+    @AppStorage("appearanceTheme") private var theme: DeskTheme = .otter
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var store: AssignmentStore
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
@@ -340,7 +345,8 @@ struct TimetableMenu: View {
         }
         .padding(14)
         .frame(width: 286)
-        .tint(.accentColor)
+        .environment(\.deskTheme, theme)
+        .tint(theme.systemAccent(in: scheme))
     }
 
     private func reveal(_ page: DeskPage) {

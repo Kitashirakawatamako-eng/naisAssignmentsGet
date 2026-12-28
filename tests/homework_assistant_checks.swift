@@ -1,7 +1,8 @@
 import AppKit
 import Foundation
+import SwiftUI
 @main struct AssistantChecks {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         let content = try HomeworkAIRequest.content(title: "Math", subject: "Algebra", instructions: "Solve x + 2 = 5", files: [])
         assert(content.count == 1 && content[0]["type"] as? String == "text")
         let answer = try HomeworkAIRequest.output(["status":"completed", "steps":[["type":"thought","content":[["type":"text","text":"hidden"]]], ["type":"model_output","content":[["type":"text","text":"x = 3"]]]]])
@@ -52,6 +53,7 @@ import Foundation
             let bad = dir.appendingPathComponent(name); try data.write(to: bad)
             do { _ = try HomeworkAIRequest.content(title:"T",subject:"S",instructions:"I",files:[bad]); fatalError("Invalid file accepted") } catch is AssistantError {}
         }
+        try await checkAnswerWorkflow(in: dir)
         try checkDraftHistory(in: dir)
         checkDeadlinesAndTimetable()
         try checkWidgetAndAttachmentLibrary(in: dir)
@@ -60,8 +62,11 @@ import Foundation
         checkGoalPlanner()
         checkRemainingGoal()
         try checkGradeImport(in: dir)
-        if let path = CommandLine.arguments.dropFirst().first, let app = Bundle(path: path) {
+        checkAppearance()
+        if let path = CommandLine.arguments.dropFirst().first {
+            guard let app = Bundle(path: path) else { fatalError("Invalid app path for icon checks") }
             checkIconVariants(in: app)
+            checkAppearanceTransitions()
         }
         print("Passed: Gemini payloads, DOCX text and invalid files, due-date filters, reminder eligibility and capacity, same-day and next-day timetable formatting.")
     }
@@ -353,10 +358,78 @@ import Foundation
         value.map { abs($0 - target) < 1e-8 } ?? false
     }
 
+    @MainActor static func checkAppearance() {
+        let suite = "appearance-checks." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        AppIconChoice.prepare(prefs)
+        assert(prefs.string(forKey: "appearanceTheme") == "otter")
+        assert(prefs.string(forKey: "appearanceIcon") == "bookOtter")
+        assert(prefs.bool(forKey: "iconBackgroundEnabled"))
+        prefs.set(false, forKey: "iconBackgroundEnabled")
+        prefs.set("rose", forKey: "widgetColor1")
+        prefs.set("unknown", forKey: "widgetColor2")
+        for theme in DeskTheme.allCases {
+            prefs.set(theme.rawValue, forKey: "appearanceTheme")
+            for icon in AppIconChoice.allCases {
+                prefs.set(icon.rawValue, forKey: "appearanceIcon")
+                AppIconChoice.prepare(prefs)
+                assert(prefs.string(forKey: "appearanceIcon") == icon.rawValue)
+                assert(prefs.string(forKey: "appearanceTheme") == theme.rawValue)
+                assert(!prefs.bool(forKey: "iconBackgroundEnabled"))
+            }
+            prefs.set("unknown", forKey: "appearanceIcon")
+            AppIconChoice.prepare(prefs)
+            assert(prefs.string(forKey: "appearanceIcon") == theme.icon.rawValue)
+        }
+        prefs.set("unknown", forKey: "appearanceTheme")
+        prefs.set("bad value", forKey: "iconBackgroundEnabled")
+        AppIconChoice.prepare(prefs)
+        assert(prefs.string(forKey: "appearanceTheme") == "otter" && prefs.bool(forKey: "iconBackgroundEnabled"))
+        assert(prefs.string(forKey: "widgetColor1") == "rose" && prefs.string(forKey: "widgetColor2") == "theme")
+
+        for scheme in [ColorScheme.light, .dark] {
+            var env = EnvironmentValues()
+            env.colorScheme = scheme
+            func luminance(_ color: Color) -> Double {
+                let value = color.resolve(in: env)
+                return 0.2126 * Double(value.linearRed) + 0.7152 * Double(value.linearGreen) + 0.0722 * Double(value.linearBlue)
+            }
+            func verify(_ color: Color, over background: Color) {
+                let a = luminance(color), b = luminance(background)
+                let ratio = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+                assert(ratio >= 4.5, "Contrast \(ratio) for \(color) / \(background) in \(scheme)")
+            }
+            for theme in DeskTheme.allCases {
+                verify(theme.selectionText(in: scheme), over: theme.primary)
+                verify(theme.primary, over: theme.background)
+                verify(theme.systemAccent(in: scheme), over: scheme == .dark ? Color(white: 0.18) : .white)
+                for shade in WidgetColor.allCases {
+                    let colors = shade.palette(theme: theme)
+                    verify(colors.accent, over: colors.surface)
+                    verify(colors.accent, over: colors.card)
+                }
+            }
+        }
+        print("Passed: theme and icon restoration, invalid preferences and light/dark contrast for all widget colors.")
+    }
+
     @MainActor static func checkIconVariants(in bundle: Bundle) {
-        for choice in ["otter", "creature"] {
-            let transparent = AppIconChoice.image(choice, background: false, bundle: bundle)!
-            let backdrop = AppIconChoice.image(choice, background: true, bundle: bundle)!
+        for choice in AppIconChoice.allCases {
+            let transparent = choice.image(background: false, bundle: bundle)!
+            let backdrop = choice.image(background: true, bundle: bundle)!
+            for image in [transparent, backdrop] {
+                assert(image.isValid && !image.isTemplate && image.size.width == image.size.height)
+                assert(image.size == NSSize(width: 512, height: 512))
+                assert(image.representations.contains { $0.pixelsWide == 1024 && $0.pixelsHigh == 1024 })
+                for x in [0.0, 0.99] {
+                    for y in [0.0, 0.99] {
+                        assert(alpha(of: image, x: x, y: y) == 0, "Opaque corner on \(choice)")
+                    }
+                }
+            }
+            assert((transparent !== backdrop) == choice.supportsBackground)
+            guard choice.supportsBackground else { continue }
             let corner = alpha(of: backdrop, x: 0, y: 0)
             let tile = alpha(of: backdrop, x: 0.50, y: 0.13)
             let revealsBackground = [0.15, 0.25, 0.50, 0.75, 0.85].contains { x in
@@ -367,13 +440,55 @@ import Foundation
             assert(corner == 0 && tile >= 250 && revealsBackground, "Invalid background for \(choice)")
 
         }
-        let classic = AppIconChoice.image("classic", bundle: bundle)!
+        let classic = AppIconChoice.classic.image(background: false, bundle: bundle)!
         assert(alpha(of: classic, x: 0, y: 0) == 0)
         assert(alpha(of: classic, x: 0.10, y: 0.10) == 0)
         assert(alpha(of: classic, x: 0.50, y: 0.50) > 250)
         let bundled = NSImage(contentsOf: bundle.url(forResource: "AppIcon", withExtension: "icns")!)!
         assert(alpha(of: bundled, x: 0, y: 0) == 0, "Bundled Finder icon must have transparent corners")
         print("Passed: separate themed icon backgrounds, fully transparent corners, and original icon.")
+    }
+
+    private struct ThemeSample: View {
+        @Environment(\.deskTheme) var theme
+        var body: some View { theme.background }
+    }
+
+    // With an app bundle argument, also exercise the real window environment.
+    // Changing NSApplication.appearance only affects this test process.
+    @MainActor static func checkAppearanceTransitions() {
+        let app = NSApplication.shared
+        let original = app.appearance
+        let suite = "appearance-transitions." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { app.appearance = original; prefs.removePersistentDomain(forName: suite) }
+        app.appearance = NSAppearance(named: .darkAqua)
+        prefs.set("otter", forKey: "appearanceTheme")
+        let view = NSHostingView(rootView: ThemeSample().modifier(AppearanceSurface()).defaultAppStorage(prefs))
+        let rect = NSRect(x: 0, y: 0, width: 48, height: 48)
+        let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        view.sizingOptions = []
+        view.frame = rect
+        window.contentView = view
+        func waitForColor(_ test: (NSColor) -> Bool) {
+            let end = Date().addingTimeInterval(2)
+            repeat {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+                view.layoutSubtreeIfNeeded()
+                let image = view.bitmapImageRepForCachingDisplay(in: rect)!
+                view.cacheDisplay(in: rect, to: image)
+                if let c = image.colorAt(x: 20, y: 20)?.usingColorSpace(.sRGB), c.alphaComponent > 0.9, test(c) { return }
+            } while Date() < end
+            fatalError("The existing child view kept the wrong palette")
+        }
+        waitForColor { $0.blueComponent > $0.redComponent + 0.03 }
+        prefs.set("paleo", forKey: "appearanceTheme")
+        waitForColor { $0.redComponent > $0.blueComponent + 0.03 }
+        prefs.set("classic", forKey: "appearanceTheme")
+        waitForColor { $0.redComponent < 0.4 }
+        app.appearance = NSAppearance(named: .aqua)
+        waitForColor { $0.redComponent > 0.8 }
+        print("Passed: live theme changes and restoration of system dark and light appearance.")
     }
 
     static func alpha(of image: NSImage, x: Double, y: Double) -> UInt8 {
@@ -417,6 +532,17 @@ import Foundation
         assert(saved.slots?["2"]?.count == 0 && saved.slots?["2"]?.color == "lavender")
         assert(saved.preferredContent == "deadlines" && saved.secondContent == "gpa")
         assert(saved.deadlines?.first?.id == pin.id && saved.gpa?.schoolValue == "3.65")
+
+        let standard = Set(["TimetableWidget", "NextClassWidget", "PinnedAssignmentsWidget"])
+        var switched = WidgetSnapshot(theme: "classic", language: saved.language, timetable: saved.timetable,
+            pins: saved.pins, pinCount: saved.pinCount, deadlines: saved.deadlines, gpa: saved.gpa,
+            preferredContent: saved.preferredContent, secondContent: saved.secondContent, slots: saved.slots)
+        assert(switched.changedKinds(since: saved) == standard)
+        switched.slots?["1"] = WidgetSlotAppearance(color: "theme", pins: [pin], count: 1)
+        var following = saved
+        following.slots = switched.slots
+        assert(following.changedKinds(since: saved) == ["OverviewSlot1"])
+        assert(switched.changedKinds(since: following) == standard.union(["OverviewSlot1"]))
 
         func simulated(_ lessons: [SchoolLesson]) -> WidgetSnapshot {
             let schedule = Timetable(checkedAt: when.addingTimeInterval(300), startDay: day, endDay: day, courses: lessons)
@@ -492,6 +618,123 @@ import Foundation
         print("Passed: widget snapshot and deep-link round-trip; attachment folder, duplicate names, local edits and traversal checks.")
     }
 
+    @MainActor static func checkAnswerWorkflow(in root: URL) async throws {
+        let task = Assignment(id: "123", course: "Math", subject: "数学", title: "测验", brief: "",
+                              kind: "assignment", status: "已提交", submissionBucket: "submitted", originalTitle: "Quiz",
+                              original: "Answer the questions", taskType: "", submission: nil, grade: nil, assignedDay: nil,
+                              due: nil, actions: [], attachments: [], pending: true, translated: false, detailPending: false)
+        let first = root.appendingPathComponent("questions.txt")
+        let other = root.appendingPathComponent("part [2]_#1.txt")
+        try "Other question".write(to: other, atomically: true, encoding: .utf8)
+        let files = [first, other]
+        let onlyText = SchoolSubmission(task: task, files: [], text: "  第一题\r\n第二题")
+        assert(onlyText.valid && onlyText.overwrite && onlyText.answer == "  第一题\n第二题")
+        let request = onlyText.request(root: root)
+        assert(request["overwrite"] as? Bool == true)
+        assert(!SchoolSubmission(task: task, files: Array(repeating: first, count: 11), text: "x").valid)
+        assert(request["remark"] as? String == onlyText.answer && (request["files"] as? [String]) == [])
+        assert(!SchoolSubmission(task: task, files: [], text: "  \t\n").valid)
+        let onlyFiles = SchoolSubmission(task: task, files: files, text: " ")
+        assert(onlyFiles.valid && onlyFiles.request(root: root)["files"] as? [String] == files.map(\.lastPathComponent))
+        assert(onlyFiles.request(root: root)["remark"] as? String == "")
+        assert(SchoolSubmission(task: task, files: [], text: String(repeating: "🌍", count: 500)).valid)
+        assert(!SchoolSubmission(task: task, files: files, text: String(repeating: "🌍", count: 500) + "a").valid)
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let source = AnswerSource(task, files: files)
+        var memory = AnswerMemory()
+        memory.savePrompt("   ")
+        assert(memory.savedPrompts.isEmpty)
+        memory.savePrompt(" 保留原题编号\n")
+        memory.savePrompt("保留原题编号")
+        memory.savePrompt("删掉我")
+        memory.removePrompt("删掉我")
+        memory.remember(AnswerTurn(id: "start", parent: nil, created: now, source: source, prompt: "first request"))
+        memory.remember(AnswerTurn(id: "child", parent: "start", created: now + 1200, source: source, prompt: "second request"))
+        memory.remember(AnswerTurn(id: "fork", parent: "start", created: now + 60, source: source, prompt: "other branch"))
+        memory.remember(AnswerTurn(id: "separate", parent: nil, created: now, source: source, prompt: "same title"))
+        try memory.write(in: root)
+        let reloaded = try AnswerMemory.load(in: root, at: now + 3599)
+        let independent = try AnswerMemory.load(in: root.appendingPathComponent("other-account"), at: now + 3599)
+        assert(independent.turns.isEmpty && independent.savedPrompts.isEmpty)
+        let thread = reloaded.thread(for: "child", at: now + 3599)
+        assert(thread.map(\.id) == ["start", "child"])
+        assert(reloaded.thread(for: "start", at: now - 1).isEmpty)
+        assert(reloaded.thread(for: "start", at: now + 3600).isEmpty)
+        assert(reloaded.thread(for: "child", at: now + 3600).map(\.id) == ["child"])
+        let expired = try AnswerMemory.load(in: root, at: now + 4800)
+        assert(expired.turns.isEmpty && expired.savedPrompts == ["保留原题编号"])
+        let disk = try AnswerMemory.load(in: root, at: now + 3599)
+        assert(disk.turns.isEmpty)
+        let layout = AnswerDocument(source: source, language: "Chinese")
+        let pages = try PageImages.prepare(files)
+        assert(pages.map(\.file) == [1, 2] && pages.map(\.number) == [1, 1])
+        let markdown = try await layout.generate(pages: pages, prompt: "in order", progress: { _ in }) { parts in
+            let header = parts.first!["text"] as! String
+            assert(header.contains("File 2: part [2]_#1.txt") && header.contains("in order") && !header.contains(root.path))
+            assert(parts[1]["text"] as? String == "File 1 · page 1" && parts[3]["text"] as? String == "File 2 · page 1")
+            let payload = try HomeworkAIRequest.openAIBody(model: "local-test", system: layout.system, parts: parts)
+            let messages = payload["messages"] as! [[String: Any]]
+            assert(messages.count == 2 && !(messages[0]["content"] as! String).contains("in order\n"))
+            return "## File 2\n**1** answer B\n\n## File 1\n### Algebra\n\n**2(a)** answer A"
+        }
+        assert(markdown.contains("## 目录") && markdown.contains("(#文件-1)") && markdown.contains(##"part \[2\]\_\#1.txt"##))
+        assert(markdown.range(of: "answer A")!.lowerBound < markdown.range(of: "answer B")!.lowerBound)
+        assert(!markdown.contains("## File 2") && !markdown.contains("in order"))
+        let selected = HomeworkDraft(file: first, base: root, modified: now, document: markdown)
+        let preview = selected.excerpt(matching: "")!
+        assert(!preview.contains("目录") && !preview.contains("#文件-") && preview.contains("answer A"))
+        let revision = try await layout.generate(pages: [], prompt: "fix 2(a)", previous: selected.body, thread: thread,
+                                                 progress: { _ in }) { parts in
+            let prompt = parts.first!["text"] as! String
+            assert(parts.count == 1 && prompt.contains("answer A") && prompt.contains("answer B"))
+            assert(prompt.contains("first request") && prompt.contains("second request") && prompt.contains("fix 2(a)"))
+            assert(!prompt.contains("other branch") && !prompt.contains("same title"))
+            return "## File 1\n**2(a)** fixed A\n\n## File 2\n**1** answer B"
+        }
+        assert(revision.contains("fixed A") && revision.contains("answer B") && !revision.contains("answer A"))
+        assert(revision.components(separatedBy: "## 目录").count == 2)
+        do {
+            var missing = layout
+            try missing.append("## File 1\nx", for: [1, 2])
+            fatalError("Missing file incorrectly accepted")
+        } catch is AssistantError {}
+        let long = (1...10).map { PageImages.Page(file: 1, number: $0, item: .text("page \($0)")) }
+        let single = AnswerDocument(source: AnswerSource(task, files: [first]), language: "English")
+        var calls = 0
+        let continuous = try await single.generate(pages: long, prompt: "", progress: { _ in }) { parts in
+            calls += 1
+            if calls == 1 { return "### Test\n\n**7** done\n\n**8** last answer" }
+            assert((parts[0]["text"] as! String).contains("**8** last answer"))
+            assert(parts[1]["text"] as? String == "File 1 · page 8")
+            return "### Test\n\n**8** last answer\n\n**9** next answer"
+        }
+        assert(continuous.components(separatedBy: "**8**").count == 2 && continuous.contains("**9**"))
+        assert(continuous.components(separatedBy: "### Test").count == 2 && !continuous.contains("---") && !continuous.contains("## Contents"))
+        var deferred = layout
+        try deferred.append("## 文件 1：题目\n**1.** complete\n## File 2\n[[CONTINUE]]", for: [1, 2], continuedFile: 2)
+        try deferred.append("**2.** now complete", for: [2])
+        let joined = try deferred.markdown()
+        assert(joined.contains("now complete") && !joined.contains("CONTINUE"))
+        let longText = root.appendingPathComponent("long.txt")
+        try String(repeating: "a", count: DocumentText.maxCharacters + 1).write(to: longText, atomically: true, encoding: .utf8)
+        do {
+            _ = try PageImages.prepare([longText])
+            fatalError("Silently omitted a text question")
+        } catch is AssistantError {}
+        let noFiles = AnswerDocument(source: AnswerSource(task, files: []), language: "English")
+        let standalone = try await noFiles.generate(pages: [], prompt: "", progress: { _ in }) { parts in
+            assert(parts.count == 1)
+            return "**1.** Text only"
+        }
+        assert(standalone.contains("Text only") && !standalone.contains("## Contents"))
+        do {
+            _ = try PageImages.prepare(Array(repeating: first, count: PageImages.maxPages + 1))
+            fatalError("Silently omitted files")
+        } catch is AssistantError {}
+        print("Passed: native submission, answer-specific revisions, one-hour expiry, prompt isolation, linked contents and continuation.")
+    }
+
     static func checkDraftHistory(in root: URL) throws {
         let manager = FileManager.default
         let base = root.appendingPathComponent("AI Homework")
@@ -533,7 +776,17 @@ import Foundation
                               kind: "assignment", status: "", submissionBucket: "", originalTitle: "Quiz",
                               original: "", taskType: "", submission: nil, grade: nil, assignedDay: nil,
                               due: nil, actions: [], attachments: [], pending: true, translated: false, detailPending: false)
-        assert(archive.count(for: task) == 2 && archive.search("", assignment: task).count == 2)
+        let matches = archive.count(for: task)
+        assert(matches == 2 && archive.search("", assignment: task).count == matches)
+        let focused = DraftHistoryFilters.forAssignment(count: matches)
+        assert(focused.onlyCurrent && focused.subject.isEmpty && focused.text.isEmpty)
+        assert(!DraftHistoryFilters.forAssignment(count: 0).onlyCurrent)
+        assert(!focused.valid(in: archive, currentCount: 0).onlyCurrent)
+        var stale = DraftHistoryFilters(text: "first", subject: "Missing", onlyCurrent: false)
+        assert(stale.valid(in: archive, currentCount: matches) == DraftHistoryFilters(text: "first"))
+        stale.subject = "Science"
+        stale.onlyCurrent = true
+        assert(stale.valid(in: archive, currentCount: matches).subject.isEmpty)
         assert(archive.search("first", assignment: task).first?.preview == "First attempt")
         assert(archive.search("experiment", assignment: task).isEmpty)
         try manager.removeItem(at: latest.url)
@@ -553,6 +806,19 @@ import Foundation
                               assignedDay: "2026-11-18", due: date, actions: [], attachments: [],
                               pending: pending, translated: false, detailPending: false)
         }
+        var courseTask = sample("sample", nil)
+        courseTask.courseEnglish = "Algebra"
+        func layout(_ chinese: Bool, theme: DeskTheme = .classic,
+                    courses: [(String, String)] = [("math", "Math")]) -> AssignmentFilterLayout {
+            AssignmentFilterLayout(chinese: chinese, theme: theme, maxHeight: 510, courses: courses, tasks: [courseTask])
+        }
+        let initialLayout = layout(false)
+        assert(initialLayout.courses.first?.title == "Math" && initialLayout.courses.first?.help == "math · Algebra")
+        assert(layout(true).courses.first?.title == "math")
+        assert(layout(false, theme: .paleo) != initialLayout)
+        assert(layout(false, courses: [("math", "Math"), ("math2", "Math")]).courses.map(\.title) == ["math", "math2"])
+        courseTask.courseEnglish = "Geometry"
+        assert(layout(false) != initialLayout)
         let yesterday = sample("due-today", now.addingTimeInterval(3_600))
         let tick = now.addingTimeInterval(4)
         var clock = AssignmentSnapshot(tasks: [yesterday])

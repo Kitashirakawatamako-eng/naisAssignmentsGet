@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct GPAWindow: View {
+    @Environment(\.deskTheme) private var theme
     @ObservedObject var store: AssignmentStore
     @Environment(\.locale) private var locale
     @AppStorage private var saved: Data
@@ -134,7 +135,7 @@ struct GPAWindow: View {
             }
             .controlSize(.large)
             .padding(.horizontal, 22).padding(.vertical, 16)
-            .background(headerDecoration)
+            .background(theme.header)
             Divider()
             HStack(spacing: 14) {
                 if let dynamic, let gpa = dynamic.gpa {
@@ -148,14 +149,14 @@ struct GPAWindow: View {
                     }
                     Text(verbatim: gpaText(gpa))
                         .font(.system(size: 34, weight: .bold, design: .rounded))
-                        .monospacedDigit().foregroundStyle(jade)
+                        .monospacedDigit().foregroundStyle(theme.primary)
                     if let limit = GoalCourse.maximum(goalCourses) {
                         Text("Theoretical maximum \(gpaText(limit))").font(.callout).foregroundStyle(.secondary)
                             .help("Credit-weighted maximum for included courses")
                     }
                 } else if !offline, let school = book?.schoolGpa {
                     Text("SchoolPal GPA").foregroundStyle(.secondary)
-                    Text(verbatim: school).font(.title.bold()).foregroundStyle(jade)
+                    Text(verbatim: school).font(.title.bold()).foregroundStyle(theme.primary)
                 }
                 Spacer()
                 Picker("Grades", selection: $planning) {
@@ -164,7 +165,7 @@ struct GPAWindow: View {
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
             .padding(.horizontal, 22).padding(.vertical, 10)
-            .background(jade.opacity(0.06))
+            .background(theme.primary.opacity(0.06))
             Divider()
             if store.gradePhase == .queued {
                 Label("Grades will sync automatically after the current request finishes.", systemImage: "clock")
@@ -242,7 +243,7 @@ struct GPAWindow: View {
                 }
             } else {
                 VStack(spacing: 8) {
-                    Image(systemName: "chart.bar.xaxis").font(.system(size: 32)).foregroundStyle(jade)
+                    Image(systemName: "chart.bar.xaxis").font(.system(size: 32)).foregroundStyle(theme.primary)
                     Text("No Grades Yet").font(.headline)
                     Text("Sync semester grades to get started.").foregroundStyle(.secondary)
                     Button("Import Grades CSV…") { importOpen = true }
@@ -252,7 +253,7 @@ struct GPAWindow: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(backdrop)
+        .background(theme.background)
         .frame(minWidth: 960, minHeight: 570)
         .onChange(of: goalKey, initial: true) { _, key in
             let saved = UserDefaults.standard.data(forKey: key)
@@ -430,7 +431,7 @@ struct GPAWindow: View {
                             Text(verbatim: gpaText(points))
                                 .font(.caption.weight(.semibold)).monospacedDigit()
                                 .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(jade.opacity(0.14), in: Capsule())
+                                .background(theme.primary.opacity(0.14), in: Capsule())
                         }
                     }
                     .tag(course.id)
@@ -438,7 +439,7 @@ struct GPAWindow: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(panel)
+        .background(theme.surface)
         .onAppear { if selectedCourse == nil { selectedCourse = activeCourse } }
     }
 
@@ -567,7 +568,7 @@ struct GPAWindow: View {
                let needed = data.requiredScore(target: target, addedMaximum: maximum, in: group) {
                 if needed <= maximum + 1e-8 {
                     Text("Next item needs at least \(roundedUp(needed)) / \(plain(maximum))")
-                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(jade)
+                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.primary)
                     if let projected = data.percent(additional: GradePoints(earned: maximum, possible: maximum), to: group) {
                         Text("With full marks on the next item: \(percentText(projected))")
                             .font(.caption).foregroundStyle(.secondary)
@@ -746,7 +747,7 @@ struct GPAWindow: View {
                 let totals = CourseGrades(records: entries, rule: GradingRule(), excluded: pref.omitted)
                 Divider()
                 HStack {
-                    Text(LocalizedStringKey(category)).font(.subheadline.weight(.semibold)).foregroundStyle(jade)
+                    Text(LocalizedStringKey(category)).font(.subheadline.weight(.semibold)).foregroundStyle(theme.primary)
                     Spacer()
                     if let points = totals.totals[CourseGrades.totalGroup] {
                         Text("\(plain(points.earned)) / \(plain(points.possible)) · \(entries.count) entries")
@@ -934,13 +935,14 @@ private struct SchoolCategoryRow: View {
 }
 
 private struct GradeSection<Content: View>: View {
+    @Environment(\.deskTheme) private var theme
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(15)
-            .background(panel, in: RoundedRectangle(cornerRadius: 12))
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

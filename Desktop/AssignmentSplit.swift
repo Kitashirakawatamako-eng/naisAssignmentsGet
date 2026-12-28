@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct AssignmentSplit<Sidebar: View, Detail: View>: View {
+    @Environment(\.deskTheme) private var theme
     @AppStorage("assignmentListWidth") private var preferredWidth = 510.0
     @GestureState private var dragOffset: CGFloat = 0
     @State private var hovering = false
@@ -23,7 +24,7 @@ struct AssignmentSplit<Sidebar: View, Detail: View>: View {
             HStack(spacing: 0) {
                 sidebar.frame(width: width, height: geometry.size.height)
                 Rectangle()
-                    .fill(hovering || dragOffset != 0 ? Color.accentColor : Color(nsColor: .separatorColor))
+                    .fill(hovering || dragOffset != 0 ? theme.primary : Color(nsColor: .separatorColor))
                     .frame(width: 1)
                     .frame(width: handleWidth)
                     .frame(maxHeight: .infinity)

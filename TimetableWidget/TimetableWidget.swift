@@ -110,6 +110,8 @@ private struct AssignmentWidgetView: View {
     var editableSlot: Int?
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.showsWidgetContainerBackground) private var showsBackground
+    @Environment(\.colorScheme) private var colorScheme
 
     private var settings: WidgetSlotAppearance? {
         editableSlot.flatMap { entry.data?.slots?[String($0)] }
@@ -119,14 +121,21 @@ private struct AssignmentWidgetView: View {
     private var palette: (surface: Color, card: Color, accent: Color) { colorChoice.palette(theme: entry.theme) }
     private var adaptive: Bool { colorChoice == .theme && entry.theme == .classic }
     private var compact: Bool { family == .systemSmall }
-    private var fullColor: Bool { renderingMode == .fullColor }
+    private var fullColor: Bool { renderingMode == .fullColor && showsBackground }
+    private var usesLightPalette: Bool { fullColor && !adaptive }
     private var ink: Color {
-        fullColor && !adaptive ? Color(red: 0.10, green: 0.19, blue: 0.20) : .primary
+        usesLightPalette ? Color(red: 0.10, green: 0.19, blue: 0.20) : .primary
     }
     private var muted: Color {
-        fullColor && !adaptive ? Color(red: 0.30, green: 0.38, blue: 0.40) : .secondary
+        usesLightPalette ? Color(red: 0.26, green: 0.34, blue: 0.36) : .secondary
     }
     private var accent: Color { fullColor ? palette.accent : .primary }
+    private var overdueColor: Color {
+        guard fullColor else { return .primary }
+        return adaptive && colorScheme == .dark
+            ? Color(red: 1, green: 0.61, blue: 0.46)
+            : Color(red: 0.61, green: 0.19, blue: 0.10)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 9) {
@@ -136,7 +145,7 @@ private struct AssignmentWidgetView: View {
                 Spacer(minLength: 3)
                 if let editableSlot, !compact {
                     Link(destination: URL(string: "spassignments://edit-widget/\(editableSlot)")!) {
-                        Label("Edit", systemImage: "pencil").font(.caption)
+                        Label("Edit", systemImage: "pencil").font(.caption).foregroundStyle(accent)
                     }
                 }
                 if page == .timetable {
@@ -179,10 +188,8 @@ private struct AssignmentWidgetView: View {
         .widgetURL(openURL)
         .containerBackground(for: .widget) { palette.surface }
         .environment(\.locale, Locale(identifier: entry.language))
-        .environment(\.colorScheme, adaptive ? colorScheme : .light)
+        .environment(\.colorScheme, usesLightPalette ? .light : colorScheme)
     }
-
-    @Environment(\.colorScheme) private var colorScheme
 
     private var title: LocalizedStringKey {
         switch page {
@@ -335,7 +342,7 @@ private struct AssignmentWidgetView: View {
                 if let due = item.due {
                     Text(Beijing.dueLabel(due, relativeTo: entry.date, chinese: entry.chinese)).monospacedDigit()
                 }
-                if overdue { Text("Overdue").foregroundStyle(fullColor ? Color(red: 0.69, green: 0.25, blue: 0.14) : .primary) }
+                if overdue { Text("Overdue").foregroundStyle(overdueColor) }
                 if !item.pending { Text("Completed") }
             }
             .foregroundStyle(muted).font(.system(size: 9, weight: .medium)).lineLimit(1)

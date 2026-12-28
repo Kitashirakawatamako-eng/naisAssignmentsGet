@@ -46,7 +46,9 @@ struct WidgetSnapshot: Codable {
 
     // A timetable check alone shouldn't consume the reload budget of unrelated widgets.
     func changedKinds(since old: Self) -> Set<String> {
-        let style = theme != old.theme || language != old.language
+        let themeChanged = theme != old.theme
+        let languageChanged = language != old.language
+        let style = themeChanged || languageChanged
         let schedule = timetable?.startDay != old.timetable?.startDay ||
             timetable?.endDay != old.timetable?.endDay || timetable?.courses != old.timetable?.courses
         let pinned = pins != old.pins || pinCount != old.pinCount
@@ -63,7 +65,10 @@ struct WidgetSnapshot: Codable {
             case "pins": contentChanged = slots?[slot] != old.slots?[slot] || (slots?[slot] == nil && pinned)
             default: contentChanged = deadlines != old.deadlines
             }
-            if style || page != previous || slots?[slot]?.color != old.slots?[slot]?.color || contentChanged {
+            let color = slots?[slot]?.color
+            let followsTheme = (color.flatMap(WidgetColor.init(rawValue:)) ?? .theme) == .theme
+            if languageChanged || (themeChanged && followsTheme) || page != previous ||
+                color != old.slots?[slot]?.color || contentChanged {
                 kinds.insert("OverviewSlot" + slot)
             }
         }

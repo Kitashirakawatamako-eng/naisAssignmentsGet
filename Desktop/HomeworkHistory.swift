@@ -80,16 +80,25 @@ struct HomeworkDraft: Identifiable, Sendable {
 
     /// Put the matched passage in the preview, even when it is near the end.
     func excerpt(matching query: String) -> String? {
-        let hit = query.isEmpty ? nil : body.localizedStandardRange(of: query)
+        // The reader needs the linked contents, but a card should show an
+        // actual answer. A file's name also appears inside its section.
+        var content = body[...]
+        if (body.hasPrefix("## 目录\n\n- [文件 1 · ") || body.hasPrefix("## Contents\n\n- [File 1 · ")),
+           let section = body.range(of: "\n\n## ") {
+            content = body[section.upperBound...]
+            if let line = content.firstIndex(of: "\n") { content = content[line...] }
+        }
+        let hit = query.isEmpty ? nil : content.localizedStandardRange(of: query)
         guard query.isEmpty || hit != nil || title.localizedStandardContains(query) ||
                 subject.localizedStandardContains(query) || day.contains(query) else { return nil }
-        let start = hit.flatMap { body.index($0.lowerBound, offsetBy: -24, limitedBy: body.startIndex) } ?? body.startIndex
-        let fragment = String(body[start...].prefix(220))
+        let start = hit.flatMap { content.index($0.lowerBound, offsetBy: -24, limitedBy: content.startIndex) } ?? content.startIndex
+        let fragment = String(content[start...].prefix(220))
+            .replacingOccurrences(of: #"(?m)^## (?:文件|File) \d+$"#, with: " · ", options: .regularExpression)
             .replacingOccurrences(of: #"(?m)^\s*(?:#{1,6}\s+|[-*>]\s+|---$|\x60{3}[^\n]*)"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "**", with: "")
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return start == body.startIndex ? fragment : "…" + fragment
+        return start == content.startIndex ? fragment : "…" + fragment
     }
 }
 

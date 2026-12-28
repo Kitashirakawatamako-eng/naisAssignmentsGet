@@ -7,7 +7,7 @@ import Foundation
     @MainActor static func main() throws {
         guard CommandLine.arguments.count == 3,
               let bundle = Bundle(path: CommandLine.arguments[1]),
-              let icon = AppIconChoice.image("bookOtter", bundle: bundle) else {
+              let icon = AppIconChoice.bookOtter.image(background: true, bundle: bundle) else {
             throw CocoaError(.fileReadInvalidFileName)
         }
         func integer(_ value: Int) -> Data {

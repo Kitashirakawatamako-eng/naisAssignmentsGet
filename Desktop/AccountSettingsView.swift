@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AccountSettingsView: View {
+    @Environment(\.deskTheme) private var theme
     @ObservedObject var store: AssignmentStore
     @State private var accounts: [SchoolAccount] = Accounts.load().accounts
     @State private var active = Accounts.activeID
@@ -21,7 +22,7 @@ struct AccountSettingsView: View {
             ForEach(accounts) { account in
                 HStack(spacing: 10) {
                     Image(systemName: account.id == active ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(account.id == active ? jade : Color.secondary)
+                        .foregroundStyle(account.id == active ? theme.primary : Color.secondary)
                     Text(account.label)
                     if account.id == active {
                         Text("In use").font(.caption).foregroundStyle(.secondary)
