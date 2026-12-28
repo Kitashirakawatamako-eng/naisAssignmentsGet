@@ -14,34 +14,43 @@ enum PageImages {
         case text(String)
     }
 
-    private(set) static var truncatedPages = 0
+    struct Page {
+        let file: Int
+        let number: Int
+        let item: Item
+    }
 
-    static func prepare(_ files: [URL]) throws -> [Item] {
-        truncatedPages = 0
-        var items: [Item] = []
-        for file in files {
+    private static let tooMany = AssistantError.message("More than 40 pages. Select fewer files or split the document. Nothing was sent.")
+
+    static func prepare(_ files: [URL]) throws -> [Page] {
+        var pages: [Page] = []
+        for (index, file) in files.enumerated() {
+            try Task.checkCancellation()
+            let room = maxPages - pages.count
+            guard room > 0 else { throw tooMany }
             let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
             guard values.isRegularFile == true, (values.fileSize ?? Int.max) <= 60_000_000 else {
                 throw AssistantError.message("Each attachment must be a regular file smaller than 60 MB.")
             }
             let ext = file.pathExtension.lowercased()
+            let items: [Item]
             switch ext {
             case "pdf":
-                items += try pages(of: file, limit: maxPages - items.count)
+                items = try Self.pages(of: file, limit: room)
             case "png", "jpg", "jpeg", "webp", "heic", "gif", "tiff":
                 guard let image = NSImage(contentsOf: file), let data = jpeg(image) else {
                     throw AssistantError.message("Could not read \(file.lastPathComponent).")
                 }
-                items.append(.image(data, "image/jpeg"))
+                items = [.image(data, "image/jpeg")]
             case "pptx", "docx", "xlsx", "ppt", "doc", "xls":
-                items += try officeItems(file, ext: ext, room: maxPages - items.count)
+                items = try officeItems(file, ext: ext, room: room)
             default:
-                items.append(.text(try DocumentText.extract(file)))
+                items = [.text(try DocumentText.extract(file))]
             }
-            if items.count >= maxPages { break }
+            guard !items.isEmpty else { throw AssistantError.message("Could not read \(file.lastPathComponent).") }
+            pages += items.enumerated().map { Page(file: index + 1, number: $0.offset + 1, item: $0.element) }
         }
-        guard !items.isEmpty else { throw AssistantError.message("Add at least one attachment.") }
-        return Array(items.prefix(maxPages))
+        return pages
     }
 
     /// Office files become page images when LibreOffice is installed; slides otherwise fall back
@@ -56,7 +65,10 @@ enum PageImages {
         if ext == "pptx" || ext == "ppt" {
             var result: [Item] = [.text(try DocumentText.extract(file))]
             for image in try OfficeRender.slideImages(file, in: temporary) {
-                guard result.count < room, let source = NSImage(contentsOf: image), let data = jpeg(source) else { continue }
+                guard result.count < room else { throw tooMany }
+                guard let source = NSImage(contentsOf: image), let data = jpeg(source) else {
+                    throw AssistantError.message("Could not read \(file.lastPathComponent).")
+                }
                 result.append(.image(data, "image/jpeg"))
             }
             return result
@@ -66,27 +78,22 @@ enum PageImages {
 
     private static func pages(of file: URL, limit: Int) throws -> [Item] {
         guard let document = PDFDocument(url: file) else { return [] }
-        guard limit > 0 else {
-            truncatedPages += document.pageCount
-            return []
-        }
+        guard document.pageCount <= limit else { throw tooMany }
         var result: [Item] = []
         for index in 0..<document.pageCount {
-            guard result.count < limit else {
-                truncatedPages += document.pageCount - index
-                break
+            try Task.checkCancellation()
+            guard let page = document.page(at: index), let pageData = autoreleasepool(invoking: { render(page) }) else {
+                throw AssistantError.message("Could not read \(file.lastPathComponent).")
             }
-            if let page = document.page(at: index), let pageData = render(page) {
-                result.append(.image(pageData, "image/jpeg"))
-            }
+            result.append(.image(pageData, "image/jpeg"))
         }
         return result
     }
 
     /// Consecutive batches share one page, so a question that starts at the bottom of a page
     /// still has its options in the next request.
-    static func batches(_ items: [Item]) -> [[Item]] {
-        var result: [[Item]] = []
+    static func batches<T>(_ items: [T]) -> [[T]] {
+        var result: [[T]] = []
         var start = 0
         while start < items.count {
             let end = min(start + pagesPerBatch, items.count)
@@ -97,10 +104,11 @@ enum PageImages {
         return result
     }
 
-    static func parts(_ batch: [Item], header: String) -> [[String: Any]] {
+    static func parts(_ batch: [Page], header: String) -> [[String: Any]] {
         var parts: [[String: Any]] = [["type": "text", "text": header]]
-        for item in batch {
-            switch item {
+        for page in batch {
+            parts.append(["type": "text", "text": "File \(page.file) · page \(page.number)"])
+            switch page.item {
             case let .image(data, mime):
                 parts.append(["type": "image", "mime_type": mime, "data": data.base64EncodedString()])
             case let .text(text):

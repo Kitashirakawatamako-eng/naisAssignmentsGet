@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 @main struct AssistantChecks {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         let content = try HomeworkAIRequest.content(title: "Math", subject: "Algebra", instructions: "Solve x + 2 = 5", files: [])
         assert(content.count == 1 && content[0]["type"] as? String == "text")
         let answer = try HomeworkAIRequest.output(["status":"completed", "steps":[["type":"thought","content":[["type":"text","text":"hidden"]]], ["type":"model_output","content":[["type":"text","text":"x = 3"]]]]])
@@ -53,6 +53,7 @@ import SwiftUI
             let bad = dir.appendingPathComponent(name); try data.write(to: bad)
             do { _ = try HomeworkAIRequest.content(title:"T",subject:"S",instructions:"I",files:[bad]); fatalError("Invalid file accepted") } catch is AssistantError {}
         }
+        try await checkAnswerWorkflow(in: dir)
         try checkDraftHistory(in: dir)
         checkDeadlinesAndTimetable()
         try checkWidgetAndAttachmentLibrary(in: dir)
@@ -615,6 +616,123 @@ import SwiftUI
             fatalError("A symlink redirected the export outside its folder")
         } catch let error as CocoaError { assert(error.code == .fileWriteNoPermission) }
         print("Passed: widget snapshot and deep-link round-trip; attachment folder, duplicate names, local edits and traversal checks.")
+    }
+
+    @MainActor static func checkAnswerWorkflow(in root: URL) async throws {
+        let task = Assignment(id: "123", course: "Math", subject: "数学", title: "测验", brief: "",
+                              kind: "assignment", status: "已提交", submissionBucket: "submitted", originalTitle: "Quiz",
+                              original: "Answer the questions", taskType: "", submission: nil, grade: nil, assignedDay: nil,
+                              due: nil, actions: [], attachments: [], pending: true, translated: false, detailPending: false)
+        let first = root.appendingPathComponent("questions.txt")
+        let other = root.appendingPathComponent("part [2]_#1.txt")
+        try "Other question".write(to: other, atomically: true, encoding: .utf8)
+        let files = [first, other]
+        let onlyText = SchoolSubmission(task: task, files: [], text: "  第一题\r\n第二题")
+        assert(onlyText.valid && onlyText.overwrite && onlyText.answer == "  第一题\n第二题")
+        let request = onlyText.request(root: root)
+        assert(request["overwrite"] as? Bool == true)
+        assert(!SchoolSubmission(task: task, files: Array(repeating: first, count: 11), text: "x").valid)
+        assert(request["remark"] as? String == onlyText.answer && (request["files"] as? [String]) == [])
+        assert(!SchoolSubmission(task: task, files: [], text: "  \t\n").valid)
+        let onlyFiles = SchoolSubmission(task: task, files: files, text: " ")
+        assert(onlyFiles.valid && onlyFiles.request(root: root)["files"] as? [String] == files.map(\.lastPathComponent))
+        assert(onlyFiles.request(root: root)["remark"] as? String == "")
+        assert(SchoolSubmission(task: task, files: [], text: String(repeating: "🌍", count: 500)).valid)
+        assert(!SchoolSubmission(task: task, files: files, text: String(repeating: "🌍", count: 500) + "a").valid)
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let source = AnswerSource(task, files: files)
+        var memory = AnswerMemory()
+        memory.savePrompt("   ")
+        assert(memory.savedPrompts.isEmpty)
+        memory.savePrompt(" 保留原题编号\n")
+        memory.savePrompt("保留原题编号")
+        memory.savePrompt("删掉我")
+        memory.removePrompt("删掉我")
+        memory.remember(AnswerTurn(id: "start", parent: nil, created: now, source: source, prompt: "first request"))
+        memory.remember(AnswerTurn(id: "child", parent: "start", created: now + 1200, source: source, prompt: "second request"))
+        memory.remember(AnswerTurn(id: "fork", parent: "start", created: now + 60, source: source, prompt: "other branch"))
+        memory.remember(AnswerTurn(id: "separate", parent: nil, created: now, source: source, prompt: "same title"))
+        try memory.write(in: root)
+        let reloaded = try AnswerMemory.load(in: root, at: now + 3599)
+        let independent = try AnswerMemory.load(in: root.appendingPathComponent("other-account"), at: now + 3599)
+        assert(independent.turns.isEmpty && independent.savedPrompts.isEmpty)
+        let thread = reloaded.thread(for: "child", at: now + 3599)
+        assert(thread.map(\.id) == ["start", "child"])
+        assert(reloaded.thread(for: "start", at: now - 1).isEmpty)
+        assert(reloaded.thread(for: "start", at: now + 3600).isEmpty)
+        assert(reloaded.thread(for: "child", at: now + 3600).map(\.id) == ["child"])
+        let expired = try AnswerMemory.load(in: root, at: now + 4800)
+        assert(expired.turns.isEmpty && expired.savedPrompts == ["保留原题编号"])
+        let disk = try AnswerMemory.load(in: root, at: now + 3599)
+        assert(disk.turns.isEmpty)
+        let layout = AnswerDocument(source: source, language: "Chinese")
+        let pages = try PageImages.prepare(files)
+        assert(pages.map(\.file) == [1, 2] && pages.map(\.number) == [1, 1])
+        let markdown = try await layout.generate(pages: pages, prompt: "in order", progress: { _ in }) { parts in
+            let header = parts.first!["text"] as! String
+            assert(header.contains("File 2: part [2]_#1.txt") && header.contains("in order") && !header.contains(root.path))
+            assert(parts[1]["text"] as? String == "File 1 · page 1" && parts[3]["text"] as? String == "File 2 · page 1")
+            let payload = try HomeworkAIRequest.openAIBody(model: "local-test", system: layout.system, parts: parts)
+            let messages = payload["messages"] as! [[String: Any]]
+            assert(messages.count == 2 && !(messages[0]["content"] as! String).contains("in order\n"))
+            return "## File 2\n**1** answer B\n\n## File 1\n### Algebra\n\n**2(a)** answer A"
+        }
+        assert(markdown.contains("## 目录") && markdown.contains("(#文件-1)") && markdown.contains(##"part \[2\]\_\#1.txt"##))
+        assert(markdown.range(of: "answer A")!.lowerBound < markdown.range(of: "answer B")!.lowerBound)
+        assert(!markdown.contains("## File 2") && !markdown.contains("in order"))
+        let selected = HomeworkDraft(file: first, base: root, modified: now, document: markdown)
+        let preview = selected.excerpt(matching: "")!
+        assert(!preview.contains("目录") && !preview.contains("#文件-") && preview.contains("answer A"))
+        let revision = try await layout.generate(pages: [], prompt: "fix 2(a)", previous: selected.body, thread: thread,
+                                                 progress: { _ in }) { parts in
+            let prompt = parts.first!["text"] as! String
+            assert(parts.count == 1 && prompt.contains("answer A") && prompt.contains("answer B"))
+            assert(prompt.contains("first request") && prompt.contains("second request") && prompt.contains("fix 2(a)"))
+            assert(!prompt.contains("other branch") && !prompt.contains("same title"))
+            return "## File 1\n**2(a)** fixed A\n\n## File 2\n**1** answer B"
+        }
+        assert(revision.contains("fixed A") && revision.contains("answer B") && !revision.contains("answer A"))
+        assert(revision.components(separatedBy: "## 目录").count == 2)
+        do {
+            var missing = layout
+            try missing.append("## File 1\nx", for: [1, 2])
+            fatalError("Missing file incorrectly accepted")
+        } catch is AssistantError {}
+        let long = (1...10).map { PageImages.Page(file: 1, number: $0, item: .text("page \($0)")) }
+        let single = AnswerDocument(source: AnswerSource(task, files: [first]), language: "English")
+        var calls = 0
+        let continuous = try await single.generate(pages: long, prompt: "", progress: { _ in }) { parts in
+            calls += 1
+            if calls == 1 { return "### Test\n\n**7** done\n\n**8** last answer" }
+            assert((parts[0]["text"] as! String).contains("**8** last answer"))
+            assert(parts[1]["text"] as? String == "File 1 · page 8")
+            return "### Test\n\n**8** last answer\n\n**9** next answer"
+        }
+        assert(continuous.components(separatedBy: "**8**").count == 2 && continuous.contains("**9**"))
+        assert(continuous.components(separatedBy: "### Test").count == 2 && !continuous.contains("---") && !continuous.contains("## Contents"))
+        var deferred = layout
+        try deferred.append("## 文件 1：题目\n**1.** complete\n## File 2\n[[CONTINUE]]", for: [1, 2], continuedFile: 2)
+        try deferred.append("**2.** now complete", for: [2])
+        let joined = try deferred.markdown()
+        assert(joined.contains("now complete") && !joined.contains("CONTINUE"))
+        let longText = root.appendingPathComponent("long.txt")
+        try String(repeating: "a", count: DocumentText.maxCharacters + 1).write(to: longText, atomically: true, encoding: .utf8)
+        do {
+            _ = try PageImages.prepare([longText])
+            fatalError("Silently omitted a text question")
+        } catch is AssistantError {}
+        let noFiles = AnswerDocument(source: AnswerSource(task, files: []), language: "English")
+        let standalone = try await noFiles.generate(pages: [], prompt: "", progress: { _ in }) { parts in
+            assert(parts.count == 1)
+            return "**1.** Text only"
+        }
+        assert(standalone.contains("Text only") && !standalone.contains("## Contents"))
+        do {
+            _ = try PageImages.prepare(Array(repeating: first, count: PageImages.maxPages + 1))
+            fatalError("Silently omitted files")
+        } catch is AssistantError {}
+        print("Passed: native submission, answer-specific revisions, one-hour expiry, prompt isolation, linked contents and continuation.")
     }
 
     static func checkDraftHistory(in root: URL) throws {

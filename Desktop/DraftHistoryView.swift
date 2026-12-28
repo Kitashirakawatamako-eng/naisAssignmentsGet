@@ -156,7 +156,10 @@ struct DraftHistoryView: View {
                 ForEach(groups) { group in
                     Section {
                         ForEach(group.answers) { match in
-                            DraftHistoryRow(match: match, keyword: keyword) { assistant.export(match.draft) }
+                            DraftHistoryRow(match: match, keyword: keyword,
+                                            turn: assistant.canRevise(match.draft) ? assistant.memory.turns[match.draft.recordID] : nil,
+                                            busy: assistant.busy, revise: { assistant.edit(match.draft) },
+                                            export: { assistant.export(match.draft) })
                         }
                     } header: {
                         HStack(spacing: 6) {
@@ -182,6 +185,9 @@ private struct DraftHistoryRow: View {
     @Environment(\.deskTheme) private var theme
     let match: DraftArchive.Match
     let keyword: String
+    let turn: AnswerTurn?
+    let busy: Bool
+    let revise: () -> Void
     let export: () -> Void
     @State private var hovered = false
     private var draft: HomeworkDraft { match.draft }
@@ -214,6 +220,10 @@ private struct DraftHistoryRow: View {
                     }
                     .font(.caption).foregroundStyle(.secondary)
                     highlighted(draft.title).font(.headline).lineLimit(2)
+                    if let turn, !turn.prompt.isEmpty {
+                        Label { Text(verbatim: turn.prompt).lineLimit(1) } icon: { Image(systemName: "text.bubble") }
+                            .font(.callout).foregroundStyle(theme.primary)
+                    }
                     if draft.unreadable {
                         Text("Preview unavailable").foregroundStyle(.secondary).font(.callout)
                     } else if !match.preview.isEmpty {
@@ -225,6 +235,13 @@ private struct DraftHistoryRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).help("Read draft")
+            if let turn {
+                VStack(alignment: .trailing, spacing: 4) {
+                    Button("Revise answer", action: revise).disabled(busy)
+                    Text("Until \(Beijing.clock(turn.expires))").font(.caption2).foregroundStyle(.secondary)
+                }
+                .fixedSize()
+            }
             Menu {
                 Button("Read draft", action: read)
                 Button("Export…", action: export)
