@@ -100,6 +100,8 @@ private final class TimetableHostingView<Content: View>: NSHostingView<Content> 
 }
 
 private struct TimetablePanelCard: View {
+    @AppStorage("appearanceTheme") private var theme: DeskTheme = .otter
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var store: AssignmentStore
     let openTimetable: () -> Void
     @AppStorage("interfaceLanguage") private var language = "zh-Hans"
@@ -135,10 +137,10 @@ private struct TimetablePanelCard: View {
         HStack(alignment: .top, spacing: 9) {
             Text(caption)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(theme.systemAccent(in: scheme))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 5))
+                .background(theme.systemAccent(in: scheme).opacity(0.09), in: RoundedRectangle(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 2) {
                 (lesson.map { Text(verbatim: $0.title) } ?? Text(empty))
                     .font(.system(size: 13, weight: .semibold))

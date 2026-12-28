@@ -4,7 +4,7 @@ import SwiftUI
 enum DeskTheme: String, CaseIterable, Identifiable {
     case otter, paleo, ocean, classic
     var id: String { rawValue }
-    static var current: DeskTheme { DeskTheme(rawValue: UserDefaults.standard.string(forKey: "appearanceTheme") ?? "otter") ?? .otter }
+    static var current: DeskTheme { DeskTheme(rawValue: UserDefaults.standard.string(forKey: "appearanceTheme") ?? "") ?? .otter }
     var title: LocalizedStringKey {
         switch self { case .otter: "Little Otter"; case .paleo: "Fossil Cove"; case .ocean: "Ocean White"; case .classic: "Classic Jade" }
     }
@@ -16,18 +16,36 @@ enum DeskTheme: String, CaseIterable, Identifiable {
         case .classic: "Original theme · follows system appearance"
         }
     }
-    var icon: String { self == .otter ? "otter" : self == .classic ? "classic" : "creature" }
+    var header: Color { self == .classic ? .clear : surface }
+
+    // This color is also used for small text over lightly tinted backgrounds.
     var primary: Color {
         switch self {
-        case .otter: Color(red: 0.04, green: 0.53, blue: 0.55)
-        case .paleo: Color(red: 0.28, green: 0.43, blue: 0.30)
-        case .ocean: Color(red: 0.04, green: 0.60, blue: 0.38)
-        case .classic: Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                ? NSColor(srgbRed: 0.47, green: 0.80, blue: 0.70, alpha: 1)
-                : NSColor(srgbRed: 0.13, green: 0.35, blue: 0.29, alpha: 1)
-        })
+        case .otter: Color(red: 0.02, green: 0.405, blue: 0.43)
+        case .paleo: Color(red: 0.24, green: 0.38, blue: 0.26)
+        case .ocean: Color(red: 0.015, green: 0.42, blue: 0.27)
+        case .classic: Self.jade
         }
+    }
+    private static let jade = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.47, green: 0.80, blue: 0.70, alpha: 1)
+            : NSColor(srgbRed: 0.13, green: 0.35, blue: 0.29, alpha: 1)
+    })
+
+    // The menu extra and the floating panel follow the system, even in a light theme.
+    func systemAccent(in scheme: ColorScheme) -> Color {
+        guard scheme == .dark else { return primary }
+        switch self {
+        case .otter: return Color(red: 0.45, green: 0.86, blue: 0.82)
+        case .paleo: return Color(red: 0.74, green: 0.85, blue: 0.59)
+        case .ocean: return Color(red: 0.38, green: 0.84, blue: 0.65)
+        case .classic: return primary
+        }
+    }
+
+    func selectionText(in scheme: ColorScheme) -> Color {
+        self == .classic && scheme == .dark ? .black : .white
     }
     var accent: Color {
         switch self {

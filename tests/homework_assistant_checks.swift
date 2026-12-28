@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 @main struct AssistantChecks {
     @MainActor static func main() throws {
         let content = try HomeworkAIRequest.content(title: "Math", subject: "Algebra", instructions: "Solve x + 2 = 5", files: [])
@@ -60,8 +61,11 @@ import Foundation
         checkGoalPlanner()
         checkRemainingGoal()
         try checkGradeImport(in: dir)
-        if let path = CommandLine.arguments.dropFirst().first, let app = Bundle(path: path) {
+        checkAppearance()
+        if let path = CommandLine.arguments.dropFirst().first {
+            guard let app = Bundle(path: path) else { fatalError("Invalid app path for icon checks") }
             checkIconVariants(in: app)
+            checkAppearanceTransitions()
         }
         print("Passed: Gemini payloads, DOCX text and invalid files, due-date filters, reminder eligibility and capacity, same-day and next-day timetable formatting.")
     }
@@ -353,10 +357,78 @@ import Foundation
         value.map { abs($0 - target) < 1e-8 } ?? false
     }
 
+    @MainActor static func checkAppearance() {
+        let suite = "appearance-checks." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        AppIconChoice.prepare(prefs)
+        assert(prefs.string(forKey: "appearanceTheme") == "otter")
+        assert(prefs.string(forKey: "appearanceIcon") == "bookOtter")
+        assert(prefs.bool(forKey: "iconBackgroundEnabled"))
+        prefs.set(false, forKey: "iconBackgroundEnabled")
+        prefs.set("rose", forKey: "widgetColor1")
+        prefs.set("unknown", forKey: "widgetColor2")
+        for theme in DeskTheme.allCases {
+            prefs.set(theme.rawValue, forKey: "appearanceTheme")
+            for icon in AppIconChoice.allCases {
+                prefs.set(icon.rawValue, forKey: "appearanceIcon")
+                AppIconChoice.prepare(prefs)
+                assert(prefs.string(forKey: "appearanceIcon") == icon.rawValue)
+                assert(prefs.string(forKey: "appearanceTheme") == theme.rawValue)
+                assert(!prefs.bool(forKey: "iconBackgroundEnabled"))
+            }
+            prefs.set("unknown", forKey: "appearanceIcon")
+            AppIconChoice.prepare(prefs)
+            assert(prefs.string(forKey: "appearanceIcon") == theme.icon.rawValue)
+        }
+        prefs.set("unknown", forKey: "appearanceTheme")
+        prefs.set("bad value", forKey: "iconBackgroundEnabled")
+        AppIconChoice.prepare(prefs)
+        assert(prefs.string(forKey: "appearanceTheme") == "otter" && prefs.bool(forKey: "iconBackgroundEnabled"))
+        assert(prefs.string(forKey: "widgetColor1") == "rose" && prefs.string(forKey: "widgetColor2") == "theme")
+
+        for scheme in [ColorScheme.light, .dark] {
+            var env = EnvironmentValues()
+            env.colorScheme = scheme
+            func luminance(_ color: Color) -> Double {
+                let value = color.resolve(in: env)
+                return 0.2126 * Double(value.linearRed) + 0.7152 * Double(value.linearGreen) + 0.0722 * Double(value.linearBlue)
+            }
+            func verify(_ color: Color, over background: Color) {
+                let a = luminance(color), b = luminance(background)
+                let ratio = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+                assert(ratio >= 4.5, "Contrast \(ratio) for \(color) / \(background) in \(scheme)")
+            }
+            for theme in DeskTheme.allCases {
+                verify(theme.selectionText(in: scheme), over: theme.primary)
+                verify(theme.primary, over: theme.background)
+                verify(theme.systemAccent(in: scheme), over: scheme == .dark ? Color(white: 0.18) : .white)
+                for shade in WidgetColor.allCases {
+                    let colors = shade.palette(theme: theme)
+                    verify(colors.accent, over: colors.surface)
+                    verify(colors.accent, over: colors.card)
+                }
+            }
+        }
+        print("Passed: theme and icon restoration, invalid preferences and light/dark contrast for all widget colors.")
+    }
+
     @MainActor static func checkIconVariants(in bundle: Bundle) {
-        for choice in ["otter", "creature"] {
-            let transparent = AppIconChoice.image(choice, background: false, bundle: bundle)!
-            let backdrop = AppIconChoice.image(choice, background: true, bundle: bundle)!
+        for choice in AppIconChoice.allCases {
+            let transparent = choice.image(background: false, bundle: bundle)!
+            let backdrop = choice.image(background: true, bundle: bundle)!
+            for image in [transparent, backdrop] {
+                assert(image.isValid && !image.isTemplate && image.size.width == image.size.height)
+                assert(image.size == NSSize(width: 512, height: 512))
+                assert(image.representations.contains { $0.pixelsWide == 1024 && $0.pixelsHigh == 1024 })
+                for x in [0.0, 0.99] {
+                    for y in [0.0, 0.99] {
+                        assert(alpha(of: image, x: x, y: y) == 0, "Opaque corner on \(choice)")
+                    }
+                }
+            }
+            assert((transparent !== backdrop) == choice.supportsBackground)
+            guard choice.supportsBackground else { continue }
             let corner = alpha(of: backdrop, x: 0, y: 0)
             let tile = alpha(of: backdrop, x: 0.50, y: 0.13)
             let revealsBackground = [0.15, 0.25, 0.50, 0.75, 0.85].contains { x in
@@ -367,13 +439,55 @@ import Foundation
             assert(corner == 0 && tile >= 250 && revealsBackground, "Invalid background for \(choice)")
 
         }
-        let classic = AppIconChoice.image("classic", bundle: bundle)!
+        let classic = AppIconChoice.classic.image(background: false, bundle: bundle)!
         assert(alpha(of: classic, x: 0, y: 0) == 0)
         assert(alpha(of: classic, x: 0.10, y: 0.10) == 0)
         assert(alpha(of: classic, x: 0.50, y: 0.50) > 250)
         let bundled = NSImage(contentsOf: bundle.url(forResource: "AppIcon", withExtension: "icns")!)!
         assert(alpha(of: bundled, x: 0, y: 0) == 0, "Bundled Finder icon must have transparent corners")
         print("Passed: separate themed icon backgrounds, fully transparent corners, and original icon.")
+    }
+
+    private struct ThemeSample: View {
+        @Environment(\.deskTheme) var theme
+        var body: some View { theme.background }
+    }
+
+    // With an app bundle argument, also exercise the real window environment.
+    // Changing NSApplication.appearance only affects this test process.
+    @MainActor static func checkAppearanceTransitions() {
+        let app = NSApplication.shared
+        let original = app.appearance
+        let suite = "appearance-transitions." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { app.appearance = original; prefs.removePersistentDomain(forName: suite) }
+        app.appearance = NSAppearance(named: .darkAqua)
+        prefs.set("otter", forKey: "appearanceTheme")
+        let view = NSHostingView(rootView: ThemeSample().modifier(AppearanceSurface()).defaultAppStorage(prefs))
+        let rect = NSRect(x: 0, y: 0, width: 48, height: 48)
+        let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        view.sizingOptions = []
+        view.frame = rect
+        window.contentView = view
+        func waitForColor(_ test: (NSColor) -> Bool) {
+            let end = Date().addingTimeInterval(2)
+            repeat {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+                view.layoutSubtreeIfNeeded()
+                let image = view.bitmapImageRepForCachingDisplay(in: rect)!
+                view.cacheDisplay(in: rect, to: image)
+                if let c = image.colorAt(x: 20, y: 20)?.usingColorSpace(.sRGB), c.alphaComponent > 0.9, test(c) { return }
+            } while Date() < end
+            fatalError("The existing child view kept the wrong palette")
+        }
+        waitForColor { $0.blueComponent > $0.redComponent + 0.03 }
+        prefs.set("paleo", forKey: "appearanceTheme")
+        waitForColor { $0.redComponent > $0.blueComponent + 0.03 }
+        prefs.set("classic", forKey: "appearanceTheme")
+        waitForColor { $0.redComponent < 0.4 }
+        app.appearance = NSAppearance(named: .aqua)
+        waitForColor { $0.redComponent > 0.8 }
+        print("Passed: live theme changes and restoration of system dark and light appearance.")
     }
 
     static func alpha(of image: NSImage, x: Double, y: Double) -> UInt8 {
@@ -417,6 +531,17 @@ import Foundation
         assert(saved.slots?["2"]?.count == 0 && saved.slots?["2"]?.color == "lavender")
         assert(saved.preferredContent == "deadlines" && saved.secondContent == "gpa")
         assert(saved.deadlines?.first?.id == pin.id && saved.gpa?.schoolValue == "3.65")
+
+        let standard = Set(["TimetableWidget", "NextClassWidget", "PinnedAssignmentsWidget"])
+        var switched = WidgetSnapshot(theme: "classic", language: saved.language, timetable: saved.timetable,
+            pins: saved.pins, pinCount: saved.pinCount, deadlines: saved.deadlines, gpa: saved.gpa,
+            preferredContent: saved.preferredContent, secondContent: saved.secondContent, slots: saved.slots)
+        assert(switched.changedKinds(since: saved) == standard)
+        switched.slots?["1"] = WidgetSlotAppearance(color: "theme", pins: [pin], count: 1)
+        var following = saved
+        following.slots = switched.slots
+        assert(following.changedKinds(since: saved) == ["OverviewSlot1"])
+        assert(switched.changedKinds(since: following) == standard.union(["OverviewSlot1"]))
 
         func simulated(_ lessons: [SchoolLesson]) -> WidgetSnapshot {
             let schedule = Timetable(checkedAt: when.addingTimeInterval(300), startDay: day, endDay: day, courses: lessons)
@@ -533,7 +658,17 @@ import Foundation
                               kind: "assignment", status: "", submissionBucket: "", originalTitle: "Quiz",
                               original: "", taskType: "", submission: nil, grade: nil, assignedDay: nil,
                               due: nil, actions: [], attachments: [], pending: true, translated: false, detailPending: false)
-        assert(archive.count(for: task) == 2 && archive.search("", assignment: task).count == 2)
+        let matches = archive.count(for: task)
+        assert(matches == 2 && archive.search("", assignment: task).count == matches)
+        let focused = DraftHistoryFilters.forAssignment(count: matches)
+        assert(focused.onlyCurrent && focused.subject.isEmpty && focused.text.isEmpty)
+        assert(!DraftHistoryFilters.forAssignment(count: 0).onlyCurrent)
+        assert(!focused.valid(in: archive, currentCount: 0).onlyCurrent)
+        var stale = DraftHistoryFilters(text: "first", subject: "Missing", onlyCurrent: false)
+        assert(stale.valid(in: archive, currentCount: matches) == DraftHistoryFilters(text: "first"))
+        stale.subject = "Science"
+        stale.onlyCurrent = true
+        assert(stale.valid(in: archive, currentCount: matches).subject.isEmpty)
         assert(archive.search("first", assignment: task).first?.preview == "First attempt")
         assert(archive.search("experiment", assignment: task).isEmpty)
         try manager.removeItem(at: latest.url)
@@ -553,6 +688,19 @@ import Foundation
                               assignedDay: "2026-11-18", due: date, actions: [], attachments: [],
                               pending: pending, translated: false, detailPending: false)
         }
+        var courseTask = sample("sample", nil)
+        courseTask.courseEnglish = "Algebra"
+        func layout(_ chinese: Bool, theme: DeskTheme = .classic,
+                    courses: [(String, String)] = [("math", "Math")]) -> AssignmentFilterLayout {
+            AssignmentFilterLayout(chinese: chinese, theme: theme, maxHeight: 510, courses: courses, tasks: [courseTask])
+        }
+        let initialLayout = layout(false)
+        assert(initialLayout.courses.first?.title == "Math" && initialLayout.courses.first?.help == "math · Algebra")
+        assert(layout(true).courses.first?.title == "math")
+        assert(layout(false, theme: .paleo) != initialLayout)
+        assert(layout(false, courses: [("math", "Math"), ("math2", "Math")]).courses.map(\.title) == ["math", "math2"])
+        courseTask.courseEnglish = "Geometry"
+        assert(layout(false) != initialLayout)
         let yesterday = sample("due-today", now.addingTimeInterval(3_600))
         let tick = now.addingTimeInterval(4)
         var clock = AssignmentSnapshot(tasks: [yesterday])

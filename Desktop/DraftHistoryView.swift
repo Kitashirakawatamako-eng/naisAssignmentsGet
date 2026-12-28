@@ -4,9 +4,21 @@ struct DraftHistoryFilters: Hashable {
     var text = ""
     var subject = ""
     var onlyCurrent = false
+
+    // Entering this scope always starts with all saved answers for the task.
+    // Never carry a different subject or a stale search into it.
+    static func forAssignment(count: Int) -> Self { Self(onlyCurrent: count > 0) }
+
+    func valid(in archive: DraftArchive, currentCount: Int) -> Self {
+        var result = self
+        if currentCount == 0 { result.onlyCurrent = false }
+        if result.onlyCurrent || !archive.subjects.contains(subject) { result.subject = "" }
+        return result
+    }
 }
 
 struct DraftHistoryView: View {
+    @Environment(\.deskTheme) private var theme
     @ObservedObject var assistant: HomeworkAssistant
     let assignment: Assignment?
     @Binding var filters: DraftHistoryFilters
@@ -25,52 +37,49 @@ struct DraftHistoryView: View {
         let assignment: Assignment?
     }
 
-    private var request: Request {
-        Request(revision: assistant.history.revision, filters: filters,
-                assignment: filters.onlyCurrent ? assignment : nil)
-    }
-
     var body: some View {
-        let query = request
+        let count = assignment.map { assistant.history.count(for: $0) } ?? 0
+        let scope = filters.valid(in: assistant.history, currentCount: count)
+        let query = Request(revision: assistant.history.revision, filters: scope,
+                            assignment: scope.onlyCurrent ? assignment : nil)
         VStack(spacing: 0) {
             searchBar
-            if filters.onlyCurrent, let assignment {
-                HStack {
-                    Label(assignment.title, systemImage: "doc.text").lineLimit(1)
-                    Spacer()
-                    Button("Show all answers") { filters = DraftHistoryFilters() }.buttonStyle(.borderless)
-                }
-                .font(.callout).padding(.horizontal, 20).padding(.bottom, 10)
+            if let assignment, count > 0 {
+                assignmentScope(assignment, count: count)
             }
             if assistant.history.incomplete {
                 Label("Some folders could not be read.", systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)
             }
             Divider()
-            if displayed == nil || (assistant.loadingHistory && assistant.history.entries.isEmpty) {
-                ProgressView("Reading answers…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if assistant.history.entries.isEmpty {
-                ContentUnavailableView("No answers yet", systemImage: "text.bubble",
-                                       description: Text("Your saved answers will appear here."))
-            } else if groups.isEmpty {
-                ContentUnavailableView {
-                    Label("No matches", systemImage: "magnifyingglass")
-                } actions: {
-                    Button("Show all answers") { filters = DraftHistoryFilters() }
+            Group {
+                if displayed == nil || (assistant.loadingHistory && assistant.history.entries.isEmpty) {
+                    ProgressView("Reading answers…")
+                } else if assistant.history.entries.isEmpty {
+                    ContentUnavailableView("No answers yet", systemImage: "text.bubble",
+                                           description: Text("Your saved answers will appear here."))
+                } else if groups.isEmpty {
+                    ContentUnavailableView {
+                        Label("No matches", systemImage: "magnifyingglass")
+                    } actions: {
+                        if !filters.text.isEmpty {
+                            Button("Clear Search") { filters.text = ""; searching = true }
+                        } else if !filters.onlyCurrent {
+                            Button("Show all answers") { filters = DraftHistoryFilters() }
+                        }
+                    }
+                } else {
+                    answerList
                 }
-            } else {
-                answerList
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task(id: query) {
             let archive = assistant.history
-            if (!filters.subject.isEmpty && !archive.subjects.contains(filters.subject)) ||
-                (filters.onlyCurrent && assignment == nil) {
-                filters.subject = ""
-                filters.onlyCurrent = false
-                return
+            if filters != scope { filters = scope }
+            if !scope.text.isEmpty && displayed?.filters.text != scope.text {
+                try? await Task.sleep(for: .milliseconds(100))
             }
-            if !filters.text.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
             guard !Task.isCancelled else { return }
             let job = Task.detached(priority: .userInitiated) {
                 let matches = archive.search(query.filters.text, subject: query.filters.subject, assignment: query.assignment)
@@ -84,6 +93,21 @@ struct DraftHistoryView: View {
             groups = result
             displayed = query
         }
+    }
+
+    private func assignmentScope(_ task: Assignment, count: Int) -> some View {
+        HStack(spacing: 8) {
+            Label("Current assignment", systemImage: "doc.text").foregroundStyle(.secondary)
+            Text(task.title).lineLimit(1).truncationMode(.middle).help(Text(task.title))
+            Spacer(minLength: 4)
+            if filters.onlyCurrent {
+                Button("Show all answers") { filters = DraftHistoryFilters() }
+            } else {
+                Button("Answers for this assignment (\(count))") { filters = .forAssignment(count: count) }
+            }
+        }
+        .font(.callout).buttonStyle(.borderless)
+        .padding(.horizontal, 20).padding(.bottom, 10)
     }
 
     private var searchBar: some View {
@@ -103,22 +127,14 @@ struct DraftHistoryView: View {
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(panel, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(searching ? jade : .secondary.opacity(0.25)))
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(searching ? theme.primary : .secondary.opacity(0.25)))
             if !filters.onlyCurrent {
                 Picker("Subject", selection: $filters.subject) {
                     Text("All subjects").tag("")
                     ForEach(assistant.history.subjects, id: \.self) { name in Text(name).tag(name) }
                 }
                 .labelsHidden().pickerStyle(.menu).frame(maxWidth: 136, alignment: .trailing)
-            }
-            if assignment != nil {
-                Toggle("Same assignment", isOn: $filters.onlyCurrent)
-                    .toggleStyle(.button)
-                    .onChange(of: filters.onlyCurrent) { _, enabled in
-                        if enabled { filters.subject = "" }
-                    }
-                    .help("Matches the subject and assignment title.")
             }
             Button { assistant.reloadHistory() } label: {
                 if assistant.loadingHistory { ProgressView().controlSize(.small) }
@@ -152,7 +168,7 @@ struct DraftHistoryView: View {
                             else { Text("\(group.answers.count) answers").monospacedDigit() }
                         }
                         .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                        .padding(.vertical, 7).background(backdrop)
+                        .padding(.vertical, 7).background(theme.background)
                     }
                 }
             }
@@ -163,6 +179,7 @@ struct DraftHistoryView: View {
 }
 
 private struct DraftHistoryRow: View {
+    @Environment(\.deskTheme) private var theme
     let match: DraftArchive.Match
     let keyword: String
     let export: () -> Void
@@ -174,7 +191,7 @@ private struct DraftHistoryRow: View {
     private func highlighted(_ text: String) -> Text {
         guard !keyword.isEmpty, let hit = text.localizedStandardRange(of: keyword) else { return Text(verbatim: text) }
         return Text(verbatim: String(text[..<hit.lowerBound])) +
-            Text(verbatim: String(text[hit])).bold().foregroundColor(jade) +
+            Text(verbatim: String(text[hit])).bold().foregroundColor(theme.primary) +
             Text(verbatim: String(text[hit.upperBound...]))
     }
 
@@ -185,8 +202,8 @@ private struct DraftHistoryRow: View {
                     HStack(spacing: 8) {
                         if !draft.subject.isEmpty {
                             Text(draft.subject).lineLimit(1).fontWeight(.semibold)
-                                .foregroundStyle(jade).padding(.horizontal, 7).padding(.vertical, 3)
-                                .background(jade.opacity(0.10), in: Capsule())
+                                .foregroundStyle(theme.primary).padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(theme.primary.opacity(0.10), in: Capsule())
                         }
                         if draft.total > 1 {
                             Text("Version \(draft.version) of \(draft.total)")
@@ -219,8 +236,8 @@ private struct DraftHistoryRow: View {
             .accessibilityLabel("Answer options")
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
-        .background(panel, in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(hovered ? jade.opacity(0.65) : .secondary.opacity(0.13)))
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(hovered ? theme.primary.opacity(0.65) : .secondary.opacity(0.13)))
         .onHover { hovered = $0 }
     }
 }

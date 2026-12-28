@@ -240,6 +240,7 @@
 
 "Icon background" = "图标背景";
 "Dock icon" = "程序坞图标";
+"Finder always uses the bundled icon." = "访达始终显示应用自带的抱书水獭图标。";
 "Could not apply the Dock icon." = "程序坞图标更新失败。";
 "Turn off for a transparent mascot icon." = "关闭后使用透明底吉祥物图标。";
 
@@ -520,7 +521,7 @@
 "Attachments" = "附件";
 "New answer" = "生成回答";
 "Answer history (%lld)" = "历史回答 (%lld)";
-"Answers for this assignment (%lld)" = "同题回答 (%lld)";
+"Answers for this assignment (%lld)" = "查看这份作业的回答 (%lld)";
 "Show all answers" = "查看全部回答";
 "Some folders could not be read." = "部分文件夹无法读取。";
 "Reading answers…" = "正在读取历史回答…";
@@ -529,8 +530,7 @@
 "Search titles, subjects or answers" = "搜索作业标题、科目或回答正文";
 "Subject" = "科目";
 "All subjects" = "全部科目";
-"Same assignment" = "仅看同题";
-"Matches the subject and assignment title." = "按科目和作业标题匹配";
+"Current assignment" = "当前作业";
 "Refresh history" = "刷新历史回答";
 "%lld answers" = "%lld 条回答";
 "1 answer" = "1 条回答";

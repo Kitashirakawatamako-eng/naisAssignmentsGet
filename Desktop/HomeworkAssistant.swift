@@ -501,6 +501,7 @@ struct HomeworkAISettings: View {
 }
 
 struct HomeworkAIPanel: View {
+    @Environment(\.deskTheme) private var theme
     @ObservedObject var assistant: HomeworkAssistant
     @ObservedObject var store: AssignmentStore
     @Environment(\.dismiss) private var dismiss
@@ -525,7 +526,7 @@ struct HomeworkAIPanel: View {
                 Button("Close") { dismiss() }.disabled(assistant.busy)
             }
             .padding(.horizontal, 18).padding(.vertical, 14)
-            .background(panel)
+            .background(theme.surface)
             Divider()
             if assistant.showingHistory {
                 DraftHistoryView(assistant: assistant, assignment: selected, filters: $historyFilters)
@@ -533,9 +534,8 @@ struct HomeworkAIPanel: View {
                 composer
             }
         }
-        .background(backdrop)
-        .tint(jade)
-        .frame(minWidth: 560, minHeight: 360)
+        .frame(minWidth: 560, maxWidth: .infinity, minHeight: 360, maxHeight: .infinity, alignment: .top)
+        .background(theme.background)
         .onAppear { assistant.reloadHistory() }
         .onChange(of: assistant.selectedID) { _, _ in
             files = []
@@ -556,7 +556,7 @@ struct HomeworkAIPanel: View {
                 }.disabled(assistant.busy)
                 if let task = selected {
                     HStack(spacing: 8) {
-                        Text(task.subject).font(.caption.weight(.semibold)).foregroundStyle(jade)
+                        Text(task.subject).font(.caption.weight(.semibold)).foregroundStyle(theme.primary)
                         if let due = Beijing.parse(task.due) {
                             Text("Due ") + Text(Beijing.dateTime(due)).font(.caption).foregroundStyle(.secondary)
                         }
@@ -564,7 +564,7 @@ struct HomeworkAIPanel: View {
                         let count = assistant.history.count(for: task)
                         if count > 0 {
                             Button {
-                                historyFilters = DraftHistoryFilters(onlyCurrent: true)
+                                historyFilters = .forAssignment(count: count)
                                 assistant.showingHistory = true
                             } label: {
                                 Label("Answers for this assignment (\(count))", systemImage: "clock.arrow.circlepath")
@@ -579,7 +579,7 @@ struct HomeworkAIPanel: View {
                     }
                     .frame(maxHeight: 84)
                     .padding(8)
-                    .background(panel, in: RoundedRectangle(cornerRadius: 8))
+                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 8))
 
                     HStack(spacing: 8) {
                         Text("Attachments").font(.caption.weight(.semibold)).foregroundStyle(.secondary)

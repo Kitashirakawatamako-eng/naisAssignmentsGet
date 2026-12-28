@@ -2,6 +2,7 @@ import SwiftUI
 import WidgetKit
 
 struct DesktopWidgetSettings: View {
+    @Environment(\.deskTheme) private var theme
     @ObservedObject var store: AssignmentStore
     @AppStorage("showTimetableInMenuBar") private var showTimetableInMenuBar = false
     @State private var showingPreview = false
@@ -94,13 +95,13 @@ struct DesktopWidgetSettings: View {
     private func preview<Content: View>(_ title: LocalizedStringKey, icon: String,
                                        @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(title, systemImage: icon).font(.caption.weight(.semibold)).foregroundStyle(jade)
+            Label(title, systemImage: icon).font(.caption.weight(.semibold)).foregroundStyle(theme.primary)
             content()
         }
         .frame(maxWidth: .infinity, minHeight: 70, alignment: .topLeading)
         .padding(12)
-        .background(DeskTheme.current.surface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(jade.opacity(0.18)))
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.primary.opacity(0.18)))
     }
 }
 
@@ -110,6 +111,7 @@ enum EditableWidgetSlot: Int, Identifiable {
 }
 
 struct WidgetContentPicker: View {
+    @Environment(\.deskTheme) private var theme
     let slot: EditableWidgetSlot
     @ObservedObject var store: AssignmentStore
     @AppStorage("widgetContent") private var first = "deadlines"
@@ -144,7 +146,7 @@ struct WidgetContentPicker: View {
                     Picker("Widget color", selection: $color) {
                         ForEach(WidgetColor.allCases, id: \.rawValue) { shade in Text(shade.title).tag(shade.rawValue) }
                     }
-                    let sample = (WidgetColor(rawValue: color) ?? .theme).palette(theme: .current)
+                    let sample = (WidgetColor(rawValue: color) ?? .theme).palette(theme: theme)
                     Capsule().fill(sample.surface).overlay(Capsule().stroke(sample.accent)).frame(width: 28, height: 14)
                         .accessibilityHidden(true)
                 }

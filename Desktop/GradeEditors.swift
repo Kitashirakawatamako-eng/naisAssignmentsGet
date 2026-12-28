@@ -239,6 +239,7 @@ struct CourseTaskImpactEditor: View {
 }
 
 struct GradeScenarioEditor: View {
+    @Environment(\.deskTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     let courses: [TaskProjection.Course]
     @State var initial: [PlannedGrade]
@@ -340,7 +341,7 @@ struct GradeScenarioEditor: View {
                     Spacer()
                     metric("Current GPA", baseline)
                     metric("All zero", scenario.average(fraction: 0))
-                    metric("Forecast GPA", predicted).foregroundStyle(jade)
+                    metric("Forecast GPA", predicted).foregroundStyle(theme.primary)
                     metric("All full marks", best)
                 }
                 if let target = goal.targetValue {

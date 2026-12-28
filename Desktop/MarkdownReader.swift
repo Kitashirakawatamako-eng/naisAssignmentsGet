@@ -47,7 +47,7 @@ final class MarkdownReader: NSObject, NSWindowDelegate {
         window.tab.toolTip = url.path
         window.tabbingIdentifier = "sp-markdown-reader"
         window.minSize = NSSize(width: 490, height: 300)
-        window.contentView = NSHostingView(rootView: ReaderContent(page: page))
+        window.contentView = NSHostingView(rootView: ReaderContent(page: page).modifier(AppearanceSurface()))
         windows[url] = window
         if let parent {
             parent.addTabbedWindow(window, ordered: .above)
@@ -88,6 +88,7 @@ private final class ReaderWindow: NSWindow {
 }
 
 private struct ReaderContent: View {
+    @Environment(\.deskTheme) private var theme
     @ObservedObject var page: MarkdownPage
     @AppStorage("interfaceLanguage") private var language = "zh-Hans"
     @FocusState private var findFocused: Bool
@@ -140,6 +141,7 @@ private struct ReaderContent: View {
                 MarkdownView(page: page)
             }
         }
+        .background(theme.surface)
         .environment(\.locale, Locale(identifier: language))
     }
 }

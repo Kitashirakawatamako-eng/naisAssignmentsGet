@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Draft scores live only on the planner screen and never change school grades.
 struct GradeTrialTable: View {
+    @Environment(\.deskTheme) private var theme
     let models: [RemainingCourse]
     let current: Double
     let prior: GPACreditTotal
@@ -20,7 +21,7 @@ struct GradeTrialTable: View {
             Text("Forecast GPA").font(.headline)
             Text(verbatim: estimate.map(planGPA) ?? "—")
                 .font(.system(size: 32, weight: .semibold, design: .rounded))
-                .monospacedDigit().foregroundStyle(jade)
+                .monospacedDigit().foregroundStyle(theme.primary)
                 .contentTransition(.numericText())
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: estimate)
             if let estimate {
@@ -29,7 +30,7 @@ struct GradeTrialTable: View {
                     if let limit = GradeTrial(rate: 100).gpa(models, prior: prior), target > limit + 1e-10 {
                         Text("Full marks on the remaining work would give you \(planGPA(limit)).")
                     } else if estimate + 1e-10 >= target {
-                        Label("Meets your \(planGPA(target)) goal", systemImage: "checkmark.circle.fill").foregroundStyle(jade)
+                        Label("Meets your \(planGPA(target)) goal", systemImage: "checkmark.circle.fill").foregroundStyle(theme.primary)
                     } else {
                         Text("Goal \(planGPA(target)) · short by \(planGPA(target - estimate))")
                     }
@@ -82,7 +83,7 @@ struct GradeTrialTable: View {
                     }
                     scoreInput(model, exam: true)
                     Text(verbatim: result?.percent.map(rateText) ?? "—")
-                    pointsChange(model, projected: result?.points)
+                    pointsChange(model, projected: result?.points, tint: theme.primary)
                 }
             }
         }.monospacedDigit()
@@ -91,7 +92,7 @@ struct GradeTrialTable: View {
     @ViewBuilder private var hint: some View {
         if let next = trial.examSuggestion(models, prior: prior, focusedID: focus?.id) {
             HStack(spacing: 10) {
-                Image(systemName: "lightbulb").foregroundStyle(jade).accessibilityHidden(true)
+                Image(systemName: "lightbulb").foregroundStyle(theme.primary).accessibilityHidden(true)
                 Text("Raise only the \(next.name) final from \(scoreText(next.from)) to \(next.score) and your GPA would be \(planGPA(next.gpa)).")
                 Button("Try \(next.score) points") {
                     focus = nil
