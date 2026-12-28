@@ -13,7 +13,7 @@ struct PublishedCourseScore: Codable {
     let course, subject, value: String
 }
 
-struct RemainingItem: Decodable, Identifiable {
+struct RemainingItem: Codable, Equatable, Identifiable {
     let id, course, title, category: String
     let maximum: Double
     var project: String? = nil

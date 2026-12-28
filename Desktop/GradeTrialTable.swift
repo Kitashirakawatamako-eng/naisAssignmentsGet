@@ -8,6 +8,10 @@ struct GradeTrialTable: View {
     let prior: GPACreditTotal
     let target: Double?
     @Binding var trial: GradeTrial
+    let includeFinals: Bool
+    let apply: () -> Void
+    @Environment(\.locale) private var locale
+    private var zh: Bool { locale.identifier.hasPrefix("zh") }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private struct Field: Hashable {
         let id: String
@@ -40,9 +44,13 @@ struct GradeTrialTable: View {
             }
             Spacer()
             Button("Start over") { focus = nil; trial = GradeTrial() }
+            Button(zh ? "带入逐项试算" : "Apply to items", action: apply)
+                .buttonStyle(.borderedProminent).tint(theme.primary)
+                .disabled(estimate == nil || !models.contains(where: \.active))
+                .help(zh ? "按各项满分换算并填入，可撤销。固定分数保持不变。" : "Convert rates to raw marks. Keeps pinned scores and allows undo.")
         }
         HStack(spacing: 8) {
-            Text("Set tasks and finals to").foregroundStyle(.secondary)
+            Text(zh ? "可调项都拿" : "Set editable marks to").foregroundStyle(.secondary)
             ForEach([80, 85, 90, 95, 100], id: \.self) { value in
                 let sample = GradeTrial(rate: value)
                 let score = sample.gpa(models, prior: prior)
@@ -59,14 +67,14 @@ struct GradeTrialTable: View {
                 }.help("Replace all editable scores with \(value)%")
             }
             Spacer()
-            Text("Out of 100 · Preview only").font(.callout).foregroundStyle(.secondary)
+            Text(zh ? "百分制 · 仅预览" : "Out of 100 · Preview only").font(.callout).foregroundStyle(.secondary)
         }
         hint.frame(minHeight: 23, alignment: .leading)
         Grid(alignment: .trailing, horizontalSpacing: 25, verticalSpacing: 5) {
             GridRow {
                 Text("Subjects").frame(maxWidth: .infinity, alignment: .leading)
                 fillMenu(exam: false)
-                fillMenu(exam: true)
+                if includeFinals { fillMenu(exam: true) }
                 Text("Estimated course grade")
                 Text("Course points")
             }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
@@ -81,7 +89,7 @@ struct GradeTrialTable: View {
                     } else {
                         Text(model.locked ? "Locked" : "Held constant").foregroundStyle(.secondary)
                     }
-                    scoreInput(model, exam: true)
+                    if includeFinals { scoreInput(model, exam: true) }
                     Text(verbatim: result?.percent.map(rateText) ?? "—")
                     pointsChange(model, projected: result?.points, tint: theme.primary)
                 }
@@ -100,7 +108,7 @@ struct GradeTrialTable: View {
                 }.buttonStyle(.link)
             }
         } else if let model = models.first(where: { $0.id == focus?.id }),
-           let before = trial.forecast(model)?.points, model.examWeight > 0 {
+           let before = trial.forecast(model)?.points, !model.trialExams.isEmpty {
             Text("\(model.course.name) · Raising only the final cannot increase the current forecast of \(scoreText(before)) points.")
                 .foregroundStyle(.secondary)
         } else {
@@ -129,13 +137,17 @@ struct GradeTrialTable: View {
     }
 
     @ViewBuilder private func scoreInput(_ model: RemainingCourse, exam: Bool) -> some View {
-        if model.active && (exam ? model.examWeight : model.taskWeight) > 0 {
+        if !(exam ? model.trialExams : model.trialTasks).isEmpty {
             let key: WritableKeyPath<GradeTrial, [String: String]> = exam ? \.examInputs : \.taskInputs
             let input = Binding<String>(get: { trial[keyPath: key][model.id] ?? "" },
                                         set: { trial[keyPath: key][model.id] = $0.isEmpty ? nil : $0 })
             let valid = trial.rate(model, exam: exam) != nil
             HStack {
-                if !exam { Text("\(model.taskCount) tasks").font(.caption).foregroundStyle(.secondary) }
+                if !exam {
+                    let count = model.trialTasks.count
+                    Text(zh ? "\(count) 项" : (count == 1 ? "1 task" : "\(count) tasks"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 TextField(exam ? "Final / 100" : "Each task / 100", text: input,
                           prompt: Text(verbatim: String(exam ? trial.exams : trial.tasks)).foregroundColor(.secondary))
                     .focused($focus, equals: Field(id: model.id, exam: exam))
