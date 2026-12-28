@@ -12,6 +12,32 @@ struct GoalSettings: Codable, Equatable {
     var forecasts: [String: String]?
     var fewestCourses: Bool?
 
+    var planning: PlanOptions? = .init()
+    var plans: [SavedPlan]?
+    var options: PlanOptions {
+        get { planning ?? PlanOptions(goal: .custom) }
+        set { planning = newValue }
+    }
+
+    mutating func setSettings(_ value: RemainingSettings, for id: String) {
+        var settings = remaining ?? [:]
+        settings[id] = value
+        remaining = settings
+    }
+
+    mutating func fill(_ models: [RemainingCourse], tasks: Double?, exams: Double?, reset: Bool = false) {
+        for model in models {
+            var settings = model.settings
+            for input in model.inputs where !input.pinned {
+                let rate = input.exam ? exams : tasks
+                guard reset || rate != nil else { continue }
+                let score = rate.map { min(input.item.maximum, ($0 * input.item.maximum).rounded() / 100) }
+                settings.setScore(score.map { String($0) } ?? "", id: input.id, pin: false)
+            }
+            setSettings(settings, for: model.id)
+        }
+    }
+
     var prior: GPACreditTotal? {
         var prior = GPACreditTotal()
         if cumulative {
@@ -51,7 +77,7 @@ struct GPAPlanner: View {
     @Binding var goal: GoalSettings
     let editCredits, editScale, editTasks: () -> Void
     let openCourse: (String, Double?) -> Void
-    @State private var predicting = false
+    @Environment(\.locale) private var locale
 
     private func number(_ value: Double) -> String {
         value.formatted(.number.precision(.fractionLength(2...4)).grouping(.never))
@@ -71,18 +97,32 @@ struct GPAPlanner: View {
         return GoalCourse.total(entries, prior: prior)?.average
     }
 
+    enum Mode { case items, quick, target }
+    @State private var mode = Mode.items
+    @State private var trial = GradeTrial()
+    @State private var undo: GoalSettings?
+    private var zh: Bool { locale.identifier.hasPrefix("zh") }
+
     private var guided: Bool { schoolScale && goal.manualMode != true }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 if guided {
-                    Picker("Calculation", selection: $predicting) {
-                        Text("What do I need?").tag(false)
-                        Text("What GPA will I get?").tag(true)
+                    Picker("Calculation", selection: $mode) {
+                        Text(zh ? "逐项试算" : "By item").tag(Mode.items)
+                        Text(zh ? "快速试算" : "Quick forecast").tag(Mode.quick)
+                        Text(zh ? "目标反推" : "GPA target").tag(Mode.target)
                     }.labelsHidden().pickerStyle(.segmented).fixedSize().controlSize(.large)
+                    Picker("Period", selection: Binding(get: { goal.options.includeFinals }, set: { value in
+                        goal.options.includeFinals = value
+                        if !value { goal.options.scope = .all }
+                    })) {
+                        Text(locale.identifier.hasPrefix("zh") ? "只算平时" : "Coursework").tag(false)
+                        Text(locale.identifier.hasPrefix("zh") ? "含期末" : "With finals").tag(true)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 } else if schoolScale {
-                    Button("Back to tasks and finals") { goal.manualMode = false; predicting = false }
+                    Button("Back to tasks and finals") { goal.manualMode = false }
                 }
                 if !guided {
                     Text("Target GPA").foregroundStyle(.secondary)
@@ -104,8 +144,12 @@ struct GPAPlanner: View {
                         Divider()
                         Toggle("Protect current tiers", isOn: Binding(get: { goal.protectTiers == true },
                                                                       set: { goal.protectTiers = $0 }))
-                        Button("Reset assumptions") { goal.remaining = nil; goal.protectTiers = nil }
-                            .disabled(goal.remaining?.isEmpty != false && goal.protectTiers != true)
+                        Button("Reset assumptions") {
+                            undo = goal
+                            goal.remaining = nil
+                            goal.protectTiers = nil
+                            mode = .items
+                        }.disabled(goal.remaining?.isEmpty != false && goal.protectTiers != true)
                     }
                 } label: { Label("More options", systemImage: "slider.horizontal.3") }.fixedSize()
             }
@@ -118,7 +162,13 @@ struct GPAPlanner: View {
                 }.textFieldStyle(.roundedBorder)
             }
             if guided {
-                RemainingTable(models: models, fullSnapshot: fullSnapshot, goal: $goal, predicting: $predicting)
+                if mode == .items {
+                    RemainingTable(models: models, fullSnapshot: fullSnapshot, goal: $goal,
+                                   reverse: { openCourse($0, nil) }, undo: $undo)
+                } else {
+                    QuickPlanTable(models: models, fullSnapshot: fullSnapshot, goal: $goal,
+                                   mode: $mode, trial: $trial, undo: $undo)
+                }
             } else {
                 manual
             }

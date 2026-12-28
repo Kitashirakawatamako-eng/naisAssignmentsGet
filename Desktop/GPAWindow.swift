@@ -22,13 +22,10 @@ struct GPAWindow: View {
     }
 
     @State private var selectedCourse: String?
-    @State private var category: String?
-    @State private var target = "90"
-    @State private var maximum = "100"
-    @State private var expected = "95"
-    @State private var count = "2"
-    @State private var planning = true
-    @State private var reverseOpen = false
+    private enum GradePage { case overview, reverse, details }
+    @State private var page = GradePage.overview
+    @State private var suggestedTarget: Double?
+    private var zh: Bool { locale.identifier.hasPrefix("zh") }
     @State private var goal = GoalSettings()
     @State private var loadedGoalKey = ""
     private var goalKey: String { "gpaGoal/" + store.root.lastPathComponent + "/" + term }
@@ -136,6 +133,7 @@ struct GPAWindow: View {
             .controlSize(.large)
             .padding(.horizontal, 22).padding(.vertical, 16)
             .background(theme.header)
+            .overlay(alignment: .bottom) { if theme != .classic { Rectangle().fill(theme.accent).frame(height: 2) } }
             Divider()
             HStack(spacing: 14) {
                 if let dynamic, let gpa = dynamic.gpa {
@@ -159,9 +157,10 @@ struct GPAWindow: View {
                     Text(verbatim: school).font(.title.bold()).foregroundStyle(theme.primary)
                 }
                 Spacer()
-                Picker("Grades", selection: $planning) {
-                    Text("GPA goal planner").tag(true)
-                    Text("Course details").tag(false)
+                Picker("Grades", selection: $page) {
+                    Text("GPA goal planner").tag(GradePage.overview)
+                    Text(zh ? "单科反推" : "Score needed").tag(GradePage.reverse)
+                    Text("Course details").tag(GradePage.details)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
             .padding(.horizontal, 22).padding(.vertical, 10)
@@ -182,7 +181,7 @@ struct GPAWindow: View {
                     .foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading).padding(10)
                 Divider()
             }
-            if planning && !courses.isEmpty {
+            if page == .overview && !courses.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         let entries = goalCourses
@@ -192,10 +191,8 @@ struct GPAWindow: View {
                                    goal: $goal, editCredits: { creditsOpen = true }, editScale: { scaleOpen = true },
                                    editTasks: { scenarioOpen = true }) { id, threshold in
                             selectedCourse = id
-                            category = nil
-                            reverseOpen = threshold != nil
-                            target = plain(threshold ?? schoolCourseByID[id]?.percent ?? 90)
-                            planning = false
+                            suggestedTarget = threshold
+                            page = .reverse
                         }.id(goalKey)
                         transcriptGPA
                     }.padding(18).frame(maxWidth: 1160).frame(maxWidth: .infinity)
@@ -205,34 +202,32 @@ struct GPAWindow: View {
                     sidebar.frame(width: 230)
                     Divider()
                     let data = grades(for: course)
-                    let groups = data.averagesItems ? (data.weights ?? [:]).filter { $0.value > 0 }.keys.sorted() :
-                        availableGroups(for: course)
-                    let selected = category.flatMap { groups.contains($0) ? $0 : nil }
-                        ?? groups.first { !data.needsItemCount(in: $0) } ?? groups.first ?? CourseGrades.totalGroup
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            courseSummary(course, data)
-                            DisclosureGroup("Reverse-calculate a course goal", isExpanded: $reverseOpen) {
-                                scenario(data, group: selected, groups: groups)
+                            if page == .reverse {
+                                reverseCalculator(course, data)
+                            } else {
+                                courseSummary(course, data)
+                                if data.rule.weighted, !data.scenarioCategories.isEmpty {
+                                    categoryForecast(course, data)
+                                }
+                                taskImpact(course)
+                                let historyCourse = schoolCourseByID[course]?.id
+                                GradeSection {
+                                    GradeTrend(observations: (book?.categoryHistory ?? []).filter { !offline && $0.courseId == historyCourse },
+                                               records: records(for: course), preferences: preferences).id(ruleKey(course))
+                                }
+                                DisclosureGroup("Alternative 4.0 and 5.0 estimates") {
+                                    estimatePanel(course)
+                                }
+                                scores(course, data: data)
                             }
-                            if data.rule.weighted, !data.scenarioCategories.isEmpty {
-                                categoryForecast(course, data)
-                            }
-                            taskImpact(course)
-                            let historyCourse = schoolCourseByID[course]?.id
-                            GradeSection {
-                                GradeTrend(observations: (book?.categoryHistory ?? []).filter { !offline && $0.courseId == historyCourse },
-                                           records: records(for: course), preferences: preferences).id(ruleKey(course))
-                            }
-                            DisclosureGroup("Alternative 4.0 and 5.0 estimates") {
-                                estimatePanel(course)
-                            }
-                            scores(course, data: data)
                         }
                         .padding(18)
                         .frame(maxWidth: 1020)
                         .frame(maxWidth: .infinity)
                     }
+                    .id(ruleKey(course) + String(describing: page))
                     .sheet(isPresented: $ruleOpen) {
                         CourseRuleEditor(initial: rule(for: course), groups: groupsForRules(course),
                                          title: courses.first { $0.id == course }?.subject ?? course) { value in
@@ -372,7 +367,7 @@ struct GPAWindow: View {
                             Button("Apply to forecasts") {
                                 goal.setForecast(after.forecastText(value), for: course)
                                 goal.manualMode = true
-                                planning = true
+                                page = .overview
                             }.disabled(goal.lockedCourses.contains(course) || inputs.isEmpty)
                         }
                     } else {
@@ -413,10 +408,7 @@ struct GPAWindow: View {
         let published = schoolCourseByID
         return List(selection: Binding(get: { selectedCourse }, set: { id in
             selectedCourse = id
-            category = nil
-            if let entry = goalCourses.first(where: { $0.id == id }) {
-                target = plain(entry.nextTier?.minimum ?? entry.percent ?? 90)
-            } else { target = "90" }
+            suggestedTarget = nil
         })) {
             Section("Subjects") {
                 ForEach(courses, id: \.id) { course in
@@ -466,6 +458,10 @@ struct GPAWindow: View {
                     }
                 }
                 Spacer()
+                Button(zh ? "单科反推" : "Score needed") {
+                    suggestedTarget = nil
+                    page = .reverse
+                }
                 Button("Course Rules…") { ruleOpen = true }
             }
             if let percentage { ProgressView(value: min(max(percentage, 0), 100), total: 100) }
@@ -523,98 +519,17 @@ struct GPAWindow: View {
         }
     }
 
-    private func scenario(_ data: CourseGrades, group: String, groups: [String]) -> some View {
-        GradeSection {
-            HStack {
-                Label("Course Goal", systemImage: "scope").font(.headline)
-                Spacer()
-                Button("Maintain Current Grade") {
-                    if let value = data.percent() { target = plain(value) }
-                }.disabled(data.percent() == nil)
-            }
-            if data.rule.weighted {
-                Picker("Category", selection: Binding(get: { group }, set: { category = $0 })) {
-                    ForEach(groups, id: \.self) { name in Text(LocalizedStringKey(name)).tag(name) }
-                }
-            }
-            if data.averagesItems {
-                Text("Uses school category weights. Item counts are estimated where task grades match.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            HStack(spacing: 10) {
-                input("Target %", text: $target)
-                input("Max Points Each", text: $maximum)
-                input("Expected Points", text: $expected)
-                input("Number of Items", text: $count)
-            }
-            if let course = activeCourse, grades(for: course, applyCounts: false).needsItemCount(in: group) {
-                HStack {
-                    Text("Existing item count")
-                    let counts = countBinding(course)
-                    TextField("Existing item count", text: Binding(get: { counts.wrappedValue[group] ?? "" },
-                              set: { counts.wrappedValue[group] = $0 })).labelsHidden().frame(width: 92)
-                    Text("Assumption for this category").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if data.needsItemCount(in: group) {
-                Text("The school provided the category grade. The number of counted items is unavailable.")
-                    .foregroundStyle(.secondary)
-                if let goal = GradePoints.number(target), let needed = data.neededCategoryPercent(target: goal, in: group) {
-                    Text("To reach the course goal, the category needs \(roundedUp(needed) + "%").")
-                    if needed > 100 { Text("Changing this category alone cannot reach the goal.").foregroundStyle(.orange) }
-                }
-            } else if let target = GradePoints.number(target), target <= 200,
-               let maximum = GradePoints.number(maximum), maximum > 0,
-               let needed = data.requiredScore(target: target, addedMaximum: maximum, in: group) {
-                if needed <= maximum + 1e-8 {
-                    Text("Next item needs at least \(roundedUp(needed)) / \(plain(maximum))")
-                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.primary)
-                    if let projected = data.percent(additional: GradePoints(earned: maximum, possible: maximum), to: group) {
-                        Text("With full marks on the next item: \(percentText(projected))")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                } else if let best = data.percent(additional: GradePoints(earned: maximum, possible: maximum), to: group) {
-                    Text("One item can reach at most \(percentText(best)).")
-                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(.orange)
-                }
-                if let expected = GradePoints.number(expected), expected <= maximum,
-                   let count = Int(count), (1...200).contains(count),
-                   let projection = data.percent(additional: GradePoints(earned: expected * Double(count),
-                                                                         possible: maximum * Double(count)), to: group, count: count) {
-                    Text("After \(count) items at \(plain(expected)) points each: \(percentText(projection))")
-                    if let entry = goalCourses.first(where: { $0.id == activeCourse }),
-                       let after = entry.replacingPercent(projection), let points = after.points {
-                        LabeledContent("Course GPA points", value: gpaText(points))
-                        if let average = GoalCourse.total(goalCourses.map { $0.id == entry.id ? after : $0 })?.average {
-                            LabeledContent("Projected semester GPA", value: gpaText(average))
-                        }
-                    }
-                    let capacity = maximum * Double(count)
-                    if let total = data.requiredScore(target: target, addedMaximum: capacity, in: group, count: count) {
-                        if total <= capacity + 1e-8 {
-                            Text("To hit the goal in \(count) items, average at least \(roundedUp(total / Double(count))) points each.")
-                        } else if let best = data.percent(additional: GradePoints(earned: capacity, possible: capacity), to: group, count: count) {
-                            Text("With full marks on all \(count) items, the highest grade is \(percentText(best)).")
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                    if let minimum = data.minimumCount(target: target, maximum: maximum, expected: expected, in: group) {
-                        if minimum == 0 {
-                            Text("The current grade already meets this target.")
-                        } else {
-                            Text("At that score, at least \(minimum) more items are needed.")
-                        }
-                    } else {
-                        Text("This score per item cannot reach the target.").foregroundStyle(.orange)
-                    }
-                } else {
-                    Text("Enter 1–200 items and an expected score within the maximum.").foregroundStyle(.secondary)
-                }
-            } else {
-                Text("Enter a valid goal and complete the course rules to calculate a result.")
-                    .foregroundStyle(.secondary)
-            }
-        }
+    private func reverseCalculator(_ course: String, _ data: CourseGrades) -> some View {
+        let semester = goalCourses
+        let entry = semester.first { $0.id == course }
+        let model = entry.flatMap { remainingCourses([$0]).first }
+        let name = courses.first { $0.id == course }?.subject ?? course
+        return CourseCalculator(name: name, entry: entry, model: model, data: data, initialTarget: suggestedTarget,
+                                fullSnapshot: book?.fullTaskSnapshot == true, goal: $goal,
+                                editRules: { ruleOpen = true }, showOverview: {
+                                    goal.manualMode = false
+                                    page = .overview
+                                }, semester: semester).id(goalKey + ruleKey(course))
     }
 
     private func estimatePanel(_ course: String) -> some View {
@@ -706,7 +621,7 @@ struct GPAWindow: View {
                 items: (book.ungraded ?? []).filter { names.contains($0.course) },
                 records: book.records.filter { names.contains($0.course) },
                 counts: counts[ruleKey(entry.id)] ?? [:], settings: goal.remaining?[entry.id] ?? .init(),
-                locked: goal.lockedCourses.contains(entry.id), archived: dynamic.archived)
+                locked: goal.lockedCourses.contains(entry.id), archived: dynamic.archived, includeFinals: goal.options.includeFinals)
         }
     }
 
@@ -1084,5 +999,3 @@ private func percentText(_ value: Double) -> String {
 }
 
 private func gpaText(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(2))) }
-
-private func roundedUp(_ value: Double) -> String { plain(ceil(value * 100 - 1e-8) / 100) }

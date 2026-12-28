@@ -61,6 +61,7 @@ import SwiftUI
         checkGradeQueue()
         checkGoalPlanner()
         checkRemainingGoal()
+        checkQuickPlan()
         try checkGradeImport(in: dir)
         checkAppearance()
         if let path = CommandLine.arguments.dropFirst().first {
@@ -139,6 +140,140 @@ import SwiftUI
         }
         let m = model()
         assert(m.finals.count == 1 && m.taskCount == 1 && near(m.taskWeight, 0.2) && near(m.examWeight, 0.2))
+        assert(near(m.forecast()?.percent, 80) && near(m.forecast(["1": 12, "2": 80])?.percent, 88))
+        assert(model(.init(omitted: ["1"])).taskWeight == 0 && near(model(.init(examShare: 75)).examWeight, 0.3))
+        let finalOnly = CourseRequirement(target: .points(4), model: m, selected: "2")!
+        assert(finalOnly.needed == 64 && finalOnly.maximum == 80 && near(finalOnly.ceiling, 84))
+        assert(m.forecast(["2": 63.99])?.points == 3)
+        let projectOnly = CourseRequirement(target: .percent(82), model: m, selected: "1")!
+        assert(near(projectOnly.needed, 10.8) && near(projectOnly.result, 82))
+        let impossible = CourseRequirement(target: .percent(86), model: m, selected: "2")!
+        assert(impossible.needed == nil && impossible.scores.isEmpty && near(impossible.result, 84))
+        let together = CourseRequirement(target: .percent(86), model: m)!
+        assert(together.scores.count == 2 && near(m.forecast(together.scores)?.percent, together.result))
+        assert(together.result >= 86 && together.result < 86.02)
+        assert(CourseRequirement(target: .percent(0), model: m, selected: "1")?.needed == 0)
+        assert(CourseRequirement(target: .points(4), model: model(locked: true)) == nil)
+        assert(CourseRequirement(target: .percent(80), model: model(.init(omitted: ["1"])), selected: "1") == nil)
+        let data = CourseGrades(school: course, rule: GradingRule())!
+        assert(near(CourseRequirement(target: .percent(82), entry: entry, data: data,
+                                      group: "项目学习", maximum: 12)?.needed, 10.8))
+        assert(CourseRequirement(target: .percent(90), entry: entry, data: data, group: "项目学习", maximum: 0) == nil)
+        assert(CourseTarget.points(4).countNeeded(entry: entry, data: data, group: "项目学习", maximum: 12, expected: 12) == 0)
+        assert(CourseTarget.points(5).countNeeded(entry: entry, data: data, group: "项目学习", maximum: 12, expected: 12) == 10)
+        assert(CourseTarget.points(5).countNeeded(entry: entry, data: data, group: "项目学习", maximum: 12, expected: 10) == nil)
+        print("Passed: raw score thresholds, single-course goals, grouped recovery, locked and excluded items.")
+        var goal = GoalSettings(target: "5")
+        goal.options = PlanOptions(goal: .custom, strategy: .minimum)
+        let plan = ScorePlan([m], goal: goal)!
+        assert(plan.reachable == 4 && plan.projection == 4 && !plan.achieved)
+        assert(near(plan.rows[0].after.percent, 80))
+        assert(near(m.inputs.first?.score, 9.6) && near(m.inputs.last?.score, 64))
+        let preset = model(.init(taskRate: 95))
+        goal.target = "4"
+        let targeted = ScorePlan([preset], goal: goal)!
+        assert(near(targeted.rows[0].changes["2"], 52) && targeted.rows[0].changes["1"] == nil)
+        assert(preset.forecast(["2": 51.99])?.points == 3)
+        let noFinal = m.rebuild(.init(), false, false)
+        assert(noFinal.inputs.count == 1 && near(noFinal.forecast(["1": 12])?.percent, 84))
+        var entered = RemainingSettings()
+        entered.setScore("８。４", id: "1", pin: true)
+        entered.setScore("80.01", id: "2", pin: true)
+        assert(model(entered).forecast() == nil && model(entered, locked: true).forecast()?.points == 3)
+        entered.setScore("0", id: "2", pin: true)
+        assert(near(model(entered).forecast()?.percent, 62))
+        assert(ScorePlan([model(entered)], goal: goal)!.reachable == 3)
+        entered.setScore("", id: "2", pin: false)
+        let pinned = model(entered)
+        assert(CourseRequirement(target: .points(4), model: pinned, selected: "1") == nil)
+        assert(CourseRequirement(target: .points(4), model: pinned)?.scores == ["2": 72])
+        goal.setSettings(entered, for: m.id)
+        goal.options.strategy = .fewest
+        var batch = goal
+        batch.fill([model(entered)], tasks: 87.5, exams: 92)
+        assert(batch.remaining?["a"]?.scores?["1"] == "８。４")
+        assert(near(GradePoints.number(batch.remaining?["a"]?.scores?["2"]), 73.6))
+        let recovery = ScorePlan([model(entered)], goal: goal)!
+        assert(recovery.rows[0].changes == ["2": 72] && recovery.achieved)
+        recovery.apply(to: &goal)
+        let saved = SavedPlan(goal, name: "Recovery")
+        assert(saved.forecast([m], prior: .init()) == recovery.projection)
+        goal.plans = [saved]
+        let stored = try! JSONEncoder().encode(goal)
+        assert(try! JSONDecoder().decode(GoalSettings.self, from: stored) == goal)
+        goal.options.scope = .tasks
+        assert(ScorePlan([model(entered)], goal: goal)!.reachable == 3)
+        goal.options.scope = .all
+        entered.floor = "89"
+        let floor = ScorePlan([model(entered)], goal: goal)!
+        assert(!floor.achieved && floor.rows[0].blocked && floor.projection == 4)
+        entered.floor = "81"
+        goal.options.goal = .courses
+        assert(near(ScorePlan([model(entered)], goal: goal)?.rows[0].after.percent, 81))
+        entered.floor = "101"
+        assert(ScorePlan([model(entered)], goal: goal) == nil)
+        saved.restore(into: &goal)
+        assert(goal.options.goal == .custom && goal.options.scope == .all)
+        let fixed = RemainingCourse(course: regular, school: nil, items: [], records: [])
+        assert(ScorePlan([model(locked: true)], goal: goal)!.reachable == 3)
+        goal = GoalSettings(cumulative: true, pastAverage: "2", pastCredits: "3")
+        goal.options.goal = .gain
+        goal.options.gain = "0.50"
+        let cumulative = ScorePlan([m, fixed], goal: goal)!
+        assert(near(cumulative.target, 16.0/6 + 0.5) && cumulative.reachable == 3 && !cumulative.achieved)
+        goal = GoalSettings(target: "0")
+        goal.options = PlanOptions(goal: .custom, strategy: .minimum)
+        assert(ScorePlan([m, fixed], goal: goal)!.projection == 2)
+        goal.protectTiers = true
+        assert(ScorePlan([m], goal: goal)!.projection == 3)
+        let examGrade = SchoolGrade(id: "2", course: "A", subject: "A", title: "Final exam", category: "期中/期末",
+                                    day: nil, score: "0", total: "80", level: nil, exempt: false)
+        let completed = RemainingCourse(course: entry, school: course, items: [project], records: [examGrade])
+        assert(!completed.hasExam && completed.inputs.count == 1)
+        let synced = RemainingCourse(course: entry, school: course, items: [project, exam], records: [examGrade])
+        assert(synced.inputs.count == 1 && synced.unmatched.isEmpty)
+        let hypothetical = RemainingItem(id: "new", course: "A", title: "Test", category: "?", maximum: 5)
+        var draft = RemainingSettings(added: [hypothetical])
+        assert(model(draft).unmatched.count == 1)
+        draft.categories = ["new": "项目学习"]
+        assert(model(draft).unmatched.isEmpty && model(draft).taskCount == 2)
+        draft.setScore("4.25", id: "new", pin: true)
+        let second = RemainingCourse(course: regular, school: course, items: [project, exam], records: [])
+        for strategy in [PlanOptions.Strategy.balanced, .fewest, .minimum] {
+            for scope in [PlanOptions.Scope.all, .exams, .tasks] {
+                for target in ["0", "3.1", "3.5", "3.9", "5"] {
+                    var config = GoalSettings(target: target, remaining: [m.id: draft])
+                    config.options = PlanOptions(goal: .custom, scope: scope, strategy: strategy)
+                    let models = [model(draft), second]
+                    let solution = ScorePlan(models, goal: config)!
+                    assert(solution.projection + 1e-9 >= min(solution.reachable, solution.target))
+                    assert(solution.rows[0].changes["new"] == nil)
+                    solution.apply(to: &config)
+                    assert(near(SavedPlan(config, name: "Test").forecast(models, prior: .init()), solution.projection))
+                }
+            }
+        }
+        print("Passed: item forecasts, recovery, pinned scores, custom floors, cumulative targets and scenario replay.")
+    }
+
+    static func checkQuickPlan() {
+        let scale = GPAScale("0=0\n60=2\n80=3\n90=4")!
+        let entry = GoalCourse(id: "a", name: "A", percent: 80, points: 3, credits: 2, scale: scale, bonus: 1)
+        let regular = GoalCourse(id: "b", name: "B", percent: 90, points: 4, credits: 1, scale: scale, bonus: 0)
+        assert(near(GoalCourse.maximum([entry,regular]), 14.0/3))
+        let parts = [SchoolGradeCategory(name: "项目学习", englishName: "Project", weight: 60, score: 80,
+                                         level: nil, children: [], estimatedCount: 2),
+                     SchoolGradeCategory(name: "期中/期末", englishName: "", weight: 40, score: 80,
+                                         level: nil, children: [], estimatedCount: nil)]
+        let course = SchoolDynamicCourse(id: "a", name: "A", englishName: "", className: "A", percent: 80,
+                                         points: 3, level: nil, ranges: [], categories: parts, includedInGpa: true)
+        let project = RemainingItem(id: "1", course: "A", title: "Final Project", category: "作业", maximum: 12, project: "项目学习")
+        let exam = RemainingItem(id: "2", course: "A", title: "Final exam", category: "Exam", maximum: 80)
+        func model(_ settings: RemainingSettings = .init(), locked: Bool = false) -> RemainingCourse {
+            RemainingCourse(course: entry, school: course, items: [project, exam], records: [], settings: settings, locked: locked)
+        }
+        let m = model()
+        assert(m.finals.count == 1 && m.taskCount == 1 && near(m.taskWeight, 0.2) && near(m.examWeight, 0.2))
         assert(near(m.percent(rate: 100), 88) && near(m.percent(rate: 80), 80))
         assert(model(.init(taskRate: 95)).minimum(for: 4) == 65)
         assert(model(.init(omitted: ["1"])).taskWeight == 0 && model(.init(examShare: 75)).examWeight == 0.3)
@@ -184,6 +319,76 @@ import SwiftUI
         assert(draft.examSuggestion([m, second]) == nil)
         assert(RemainingPlan(courses: [m], target: 0, protect: true)!.projection == 3)
         print("Passed: weighted GPA limit, finals, project assignments, locked and omitted scores, fixed-rate and cumulative planning.")
+
+        // Preferences written by the public 1.23 build have no per-item or strategy keys.
+        let legacy = #"{"lockedCourses":[],"cumulative":false,"pastAverage":"","pastCredits":"","target":"3.70","remaining":{"a":{"examShare":45,"taskRate":95,"omitted":[],"counts":{"项目学习":3}}},"forecasts":{"b":"89"}}"#
+        let migrated = try! JSONDecoder().decode(GoalSettings.self, from: Data(legacy.utf8))
+        assert(migrated.options.goal == .custom && migrated.options.includeFinals)
+        assert(migrated.targetValue == 3.7 && migrated.forecasts?["b"] == "89")
+        let priorSettings = migrated.remaining!["a"]!
+        assert(model(priorSettings).fixedRate == 95 && model(priorSettings).groups.first?.count == 3)
+
+        var detailed = RemainingSettings()
+        detailed.added = [RemainingItem(id: "new", course: "A", title: "Practice", category: "?", maximum: 7)]
+        detailed.categories = ["new": "项目学习"]
+        detailed.setScore("8.4", id: "1", pin: true)
+        detailed.floor = "81"
+        let shared = model(detailed)
+        assert(shared.trialTasks.map(\.id) == ["new"] && shared.trialExams.map(\.id) == ["2"])
+        var settings = GoalSettings(remaining: [shared.id: detailed])
+        let scenario = SavedPlan(settings, name: "Before")
+        settings.plans = [scenario]
+        var preview = GradeTrial(rate: 80)
+        preview.taskInputs["a"] = "87.25"
+        preview.examInputs["a"] = "92.33"
+        let before = preview.forecast(shared)!
+        assert(preview.apply([shared], to: &settings))
+        let applied = settings.remaining!["a"]!
+        assert(applied.scores?["1"] == "8.4" && applied.fixed == ["1"] && applied.categories == detailed.categories)
+        assert(near(GradePoints.number(applied.scores?["new"]), 6.1075) && near(GradePoints.number(applied.scores?["2"]), 73.864))
+        assert(near(model(applied).forecast()?.percent, before.percent!) && model(applied).forecast()?.points == before.points)
+        assert(settings.plans == [scenario] && applied.added == detailed.added && applied.floor == "81")
+        assert(applied.resettingRates.scores == applied.scores && applied.resettingRates.added == applied.added)
+        let validSettings = settings
+        preview.examInputs["a"] = "101"
+        assert(!preview.apply([shared], to: &settings) && settings == validSettings)
+        let coursework = shared.rebuild(applied, false, false)
+        assert(coursework.trialExams.isEmpty && preview.nextExamScore(coursework) == nil)
+        assert(preview.apply([coursework], to: &settings))
+        assert(settings.remaining?["a"]?.scores?["2"] == applied.scores?["2"])
+        var omitted = applied
+        omitted.omitted = ["new"]
+        omitted.setScore("0", id: "2", pin: true)
+        let allPinned = model(omitted)
+        assert(!allPinned.active && GradeTrial(rate: 100).forecast(allPinned)?.percent == allPinned.forecast()?.percent)
+        assert(GradeTrial(rate: 0).forecast(allPinned)?.points == GradeTrial(rate: 100).forecast(allPinned)?.points)
+        assert(RemainingPlan(courses: [allPinned], target: 0)!.blocked == ["A"])
+        assert(GradeTrial(rate: 100).nextExamScore(allPinned) == nil)
+        let isolated = RemainingCourse(course: entry, school: course, items: [project, exam], records: [], archived: true)
+        assert(!isolated.active && preview.forecast(isolated)?.percent == entry.percent)
+        let ranges = [SchoolGPARange(minimum: 0, maximum: 80, includesMinimum: true, includesMaximum: false, level: "C", points: 2),
+                      SchoolGPARange(minimum: 80, maximum: 100, includesMinimum: true, includesMaximum: true, level: "B", points: 3)]
+        let graded = GoalCourse(id: "b", name: "B", percent: 80, points: 3, credits: 1, scale: GPAScale(ranges: ranges), bonus: 0)
+        let other = RemainingCourse(course: graded, school: course, items: [project, exam], records: [])
+        for includeFinals in [false, true] {
+            for locked in [false, true] {
+                let rows = [shared.rebuild(detailed, false, includeFinals), other.rebuild(.init(), locked, includeFinals)]
+                for threshold in [0.0, 2.75, 3.0, 4.1] {
+                    var goal = GoalSettings(lockedCourses: locked ? ["b"] : [], cumulative: true,
+                                            pastAverage: "2", pastCredits: "3", remaining: ["a": detailed])
+                    goal.options.includeFinals = includeFinals
+                    let plan = RemainingPlan(courses: rows, target: threshold, prior: prior)!
+                    let draft = GradeTrial(plan: plan)
+                    assert(near(draft.gpa(rows, prior: prior), plan.projection))
+                    assert(draft.apply(rows, to: &goal))
+                    assert(near(SavedPlan(goal, name: "Round trip").forecast(rows, prior: prior), plan.projection))
+                    let first = rows[0].rebuild(goal.remaining!["a"]!, false, includeFinals)
+                    assert(first.forecast()!.percent! + 1e-10 >= 81 && first.settings.scores?["1"] == "8.4")
+                    if locked { assert(goal.remaining?["b"] == nil) }
+                }
+            }
+        }
+        print("Passed: old settings, custom items, pinned zero, omitted work, raw mark conversion and 16 target-to-preview-to-saved GPA scenarios.")
     }
 
     static func checkGoalPlanner() {
