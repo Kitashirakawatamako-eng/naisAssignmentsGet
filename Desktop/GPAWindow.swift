@@ -24,6 +24,12 @@ struct GPAWindow: View {
     @State private var selectedCourse: String?
     private enum GradePage { case overview, reverse, details }
     @State private var page = GradePage.overview
+    private enum Tab: Hashable { case plan(GPAPlanner.Mode), manual, reverse, details }
+    private enum CourseTab { case overview, records, impact, estimates }
+    @State private var detailTab = CourseTab.overview
+    @State private var mode = GPAPlanner.Mode.items
+    @State private var trial = GradeTrial()
+    @State private var undo: GoalSettings?
     @State private var suggestedTarget: Double?
     private var zh: Bool { locale.identifier.hasPrefix("zh") }
     @State private var goal = GoalSettings()
@@ -100,16 +106,76 @@ struct GPAWindow: View {
         }
     }
 
+    private var guided: Bool { dynamic?.courses.isEmpty == false }
+
+    private var tab: Tab {
+        switch page {
+        case .overview: return guided && goal.manualMode != true ? .plan(mode) : .manual
+        case .reverse: return .reverse
+        case .details: return .details
+        }
+    }
+
+    private func select(_ next: Tab) {
+        guard next != tab else { return }
+        switch next {
+        case .plan(let value):
+            mode = value
+            goal.manualMode = false
+            page = .overview
+        case .manual:
+            goal.manualMode = true
+            page = .overview
+        case .reverse:
+            suggestedTarget = nil
+            page = .reverse
+        case .details: page = .details
+        }
+    }
+
+    private var sourceTitle: Text {
+        if offline { return Text("Offline Grade Import") }
+        if let checked = Beijing.parse(dynamic?.checkedAt ?? book?.checkedAt) {
+            return dynamic?.fromDump == true ? Text("Captured \(Beijing.dateTime(checked))") : Text("Updated \(Beijing.dateTime(checked))")
+        }
+        return Text("Semester grades and goals")
+    }
+
+    private var navigation: some View {
+        var tabs: [(Tab, String)] = []
+        if guided {
+            tabs = [(.plan(.items), zh ? "逐项试算" : "By item"),
+                    (.plan(.quick), zh ? "快速试算" : "Quick forecast"),
+                    (.plan(.target), zh ? "目标反推" : "GPA target")]
+        }
+        tabs += [(.manual, zh ? "总评试算" : "By grade"), (.reverse, zh ? "单科反推" : "Score needed"),
+                 (.details, zh ? "课程成绩" : "Course details")]
+        return HStack(spacing: 10) {
+            GradeTabs(options: tabs, selection: Binding(get: { tab }, set: select), separatorBefore: .reverse)
+            Spacer(minLength: 0)
+            if let dynamic, let gpa = dynamic.gpa {
+                Text(dynamic.archived ? "Archived GPA" : "Dynamic GPA").gradeCaption()
+                GradeNumber(text: gpaText(gpa), size: 21).foregroundStyle(theme.primary)
+                if let limit = GoalCourse.maximum(goalCourses) {
+                    ViewThatFits(in: .horizontal) {
+                        Text("Theoretical maximum \(gpaText(limit))").gradeCaption().fixedSize()
+                        Image(systemName: "info.circle").foregroundStyle(.secondary)
+                    }.help(Text("Theoretical maximum \(gpaText(limit))") + Text(" · ") + Text("Credit-weighted maximum for included courses"))
+                }
+            } else if !offline, let school = book?.schoolGpa {
+                Text("SchoolPal GPA").gradeCaption()
+                GradeNumber(text: school, size: 21).foregroundStyle(theme.primary)
+            }
+        }
+        .padding(.horizontal, 26)
+        .background(theme.primary.opacity(0.035))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                ThemeMascot(fallback: "chart.bar.xaxis")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Grades").font(.system(size: 27, weight: .semibold))
-                    Text("Semester grades and goals").font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer()
-                DeskTabs(page: $store.page)
+            DeskHeader(store: store, icon: "chart.bar.xaxis", title: Text("Grades"),
+                       subtitle: sourceTitle) {
                 Button {
                     store.syncSemesterGrades()
                 } label: {
@@ -128,44 +194,8 @@ struct GPAWindow: View {
                     }
                 } label: { Label("Grade Tools", systemImage: "ellipsis.circle") }
                 .fixedSize()
-                Button { store.settingsOpen = true } label: { Label("Settings", systemImage: "gearshape") }
             }
-            .controlSize(.large)
-            .padding(.horizontal, 22).padding(.vertical, 16)
-            .background(theme.header)
-            .overlay(alignment: .bottom) { if theme != .classic { Rectangle().fill(theme.accent).frame(height: 2) } }
-            Divider()
-            HStack(spacing: 14) {
-                if let dynamic, let gpa = dynamic.gpa {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(dynamic.archived ? "Archived GPA" : "Dynamic GPA")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                        if let checked = Beijing.parse(dynamic.checkedAt) {
-                            Text(dynamic.fromDump == true ? "Captured \(Beijing.dateTime(checked))" : "Updated \(Beijing.dateTime(checked))")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                    Text(verbatim: gpaText(gpa))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
-                        .monospacedDigit().foregroundStyle(theme.primary)
-                    if let limit = GoalCourse.maximum(goalCourses) {
-                        Text("Theoretical maximum \(gpaText(limit))").font(.callout).foregroundStyle(.secondary)
-                            .help("Credit-weighted maximum for included courses")
-                    }
-                } else if !offline, let school = book?.schoolGpa {
-                    Text("SchoolPal GPA").foregroundStyle(.secondary)
-                    Text(verbatim: school).font(.title.bold()).foregroundStyle(theme.primary)
-                }
-                Spacer()
-                Picker("Grades", selection: $page) {
-                    Text("GPA goal planner").tag(GradePage.overview)
-                    Text(zh ? "单科反推" : "Score needed").tag(GradePage.reverse)
-                    Text("Course details").tag(GradePage.details)
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-            }
-            .padding(.horizontal, 22).padding(.vertical, 10)
-            .background(theme.primary.opacity(0.06))
-            Divider()
+            if !courses.isEmpty { navigation }
             if store.gradePhase == .queued {
                 Label("Grades will sync automatically after the current request finishes.", systemImage: "clock")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(10)
@@ -188,18 +218,21 @@ struct GPAWindow: View {
                         GPAPlanner(entries: entries, models: remainingCourses(entries),
                                    fullSnapshot: book?.fullTaskSnapshot == true, schoolScale: dynamic?.courses.isEmpty == false,
                                    exampleScale: dynamic?.courses.isEmpty != false && preferences.scale.isEmpty,
-                                   goal: $goal, editCredits: { creditsOpen = true }, editScale: { scaleOpen = true },
+                                   goal: $goal, mode: $mode, trial: $trial, undo: $undo, editCredits: { creditsOpen = true }, editScale: { scaleOpen = true },
                                    editTasks: { scenarioOpen = true }) { id, threshold in
                             selectedCourse = id
                             suggestedTarget = threshold
                             page = .reverse
                         }.id(goalKey)
                         transcriptGPA
-                    }.padding(18).frame(maxWidth: 1160).frame(maxWidth: .infinity)
+                    }
+                    .padding(.horizontal, 28).padding(.vertical, 18)
+                    .frame(maxWidth: 1300).frame(maxWidth: .infinity)
                 }
+                .id(tab)
             } else if let course = activeCourse {
                 HStack(spacing: 0) {
-                    sidebar.frame(width: 230)
+                    sidebar.frame(width: 232)
                     Divider()
                     let data = grades(for: course)
                     ScrollView {
@@ -208,22 +241,30 @@ struct GPAWindow: View {
                                 reverseCalculator(course, data)
                             } else {
                                 courseSummary(course, data)
-                                if data.rule.weighted, !data.scenarioCategories.isEmpty {
-                                    categoryForecast(course, data)
-                                }
-                                taskImpact(course)
-                                let historyCourse = schoolCourseByID[course]?.id
-                                GradeSection {
-                                    GradeTrend(observations: (book?.categoryHistory ?? []).filter { !offline && $0.courseId == historyCourse },
-                                               records: records(for: course), preferences: preferences).id(ruleKey(course))
-                                }
-                                DisclosureGroup("Alternative 4.0 and 5.0 estimates") {
+                                GradeTabs(options: [
+                                    (.overview, zh ? "成绩构成" : "Breakdown"),
+                                    (.records, zh ? "成绩记录" : "Scores"),
+                                    (.impact, zh ? "任务影响" : "Task impact"),
+                                    (.estimates, zh ? "分类与绩点试算" : "Projections")
+                                ], selection: $detailTab, compact: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .overlay(alignment: .bottom) { Divider() }
+                                switch detailTab {
+                                case .overview:
+                                    breakdown(course, data)
+                                case .records:
+                                    scores(course, data: data)
+                                case .impact:
+                                    taskImpact(course)
+                                case .estimates:
+                                    if data.rule.weighted, !data.scenarioCategories.isEmpty {
+                                        categoryForecast(course, data)
+                                    }
                                     estimatePanel(course)
                                 }
-                                scores(course, data: data)
                             }
                         }
-                        .padding(18)
+                        .padding(.horizontal, 25).padding(.vertical, 22)
                         .frame(maxWidth: 1020)
                         .frame(maxWidth: .infinity)
                     }
@@ -238,21 +279,29 @@ struct GPAWindow: View {
                 }
             } else {
                 VStack(spacing: 8) {
-                    Image(systemName: "chart.bar.xaxis").font(.system(size: 32)).foregroundStyle(theme.primary)
-                    Text("No Grades Yet").font(.headline)
+                    Image(systemName: "chart.bar.xaxis").font(.system(size: 36, weight: .light)).foregroundStyle(theme.primary)
+                    Text("No Grades Yet").font(.title2.weight(.semibold))
                     Text("Sync semester grades to get started.").foregroundStyle(.secondary)
-                    Button("Import Grades CSV…") { importOpen = true }
+                    HStack {
+                        Button(syncTitle) { store.syncSemesterGrades() }
+                            .buttonStyle(GradeActionStyle()).disabled(store.gradePhase != .idle)
+                        Button("Import Grades CSV…") { importOpen = true }
+                    }.controlSize(.large).padding(.top, 9)
                     schoolGPA
                     transcriptGPA
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(theme.background)
+        .background(theme.surface)
+        .tint(theme.primary)
         .frame(minWidth: 960, minHeight: 570)
         .onChange(of: goalKey, initial: true) { _, key in
             let saved = UserDefaults.standard.data(forKey: key)
             goal = saved.flatMap { try? JSONDecoder().decode(GoalSettings.self, from: $0) } ?? GoalSettings()
+            mode = .items
+            undo = nil
+            trial = GradeTrial()
             loadedGoalKey = key
         }
         .onChange(of: goal) { _, value in
@@ -331,51 +380,74 @@ struct GPAWindow: View {
             }
         }
         return GradeSection {
-            DisclosureGroup("Forecast final category averages") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Leave blank to keep the category average. A first score activates the category weight.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    let weights = data.weights ?? [:]
-                    ForEach(data.scenarioCategories, id: \.self) { name in
-                        HStack {
-                            Text(verbatim: name)
-                            Spacer()
-                            Text(verbatim: percentText((weights[name] ?? 0) * 100)).foregroundStyle(.secondary)
-                                .frame(width: 70, alignment: .trailing)
-                            Text(verbatim: data.categoryPercent(name).map(percentText) ?? "—")
-                                .frame(width: 72, alignment: .trailing)
-                            Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                            TextField("Forecast %", text: Binding(
-                                get: { inputs[name] ?? "" },
-                                set: { value in
-                                    var next = preferences.categoryForecasts?[key] ?? [:]
-                                    next[name] = value.isEmpty ? nil : value
-                                    save(next)
-                                }
-                            )).labelsHidden().frame(width: 90).accessibilityLabel(name)
-                        }
+            HStack {
+                Text("Forecast final category averages").gradeHeading()
+                Spacer()
+                Button("Reset") { save([:]) }.disabled(inputs.isEmpty)
+            }
+            Text("Leave blank to keep the category average. A first score activates the category weight.")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("School category")
+                    Spacer()
+                    Text(zh ? "权重" : "Weight").frame(width: 70, alignment: .trailing)
+                    Text(zh ? "当前均分" : "Average").frame(width: 72, alignment: .trailing)
+                    Color.clear.frame(width: 15, height: 1)
+                    Text(zh ? "预计均分" : "Estimate").frame(width: 90)
+                }.gradeCaption()
+                let weights = data.weights ?? [:]
+                ForEach(data.scenarioCategories, id: \.self) { name in
+                    HStack {
+                        Text(verbatim: name)
+                        Spacer()
+                        Text(verbatim: percentText((weights[name] ?? 0) * 100)).foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .trailing)
+                        Text(verbatim: data.categoryPercent(name).map(percentText) ?? "—")
+                            .frame(width: 72, alignment: .trailing)
+                        Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                        TextField("0–100", text: Binding(
+                            get: { inputs[name] ?? "" },
+                            set: { value in
+                                var next = preferences.categoryForecasts?[key] ?? [:]
+                                next[name] = value.isEmpty ? nil : value
+                                save(next)
+                            }
+                        )).labelsHidden().multilineTextAlignment(.center).frame(width: 90).accessibilityLabel(name)
                     }
-                    Divider()
-                    if let value = data.finalPercent(overrides: inputs) {
-                        LabeledContent("Projected course grade", value: percentText(value))
-                        if let after = entry?.replacingPercent(value), let points = after.points {
-                            LabeledContent("Course GPA points", value: gpaText(points))
+                }
+                Divider()
+                if let value = data.finalPercent(overrides: inputs) {
+                    let after = entry?.replacingPercent(value)
+                    HStack(spacing: 25) {
+                        VStack(alignment: .leading) {
+                            Text("Projected course grade").gradeCaption()
+                            GradeNumber(text: percentText(value), size: 21)
+                        }
+                        if let after, let points = after.points {
+                            VStack(alignment: .leading) {
+                                Text("Course GPA points").gradeCaption()
+                                GradeNumber(text: gpaText(points), size: 21)
+                            }
                             let changed = entries.map { $0.id == course ? after : $0 }
                             if let average = GoalCourse.total(changed)?.average {
-                                LabeledContent("Projected semester GPA", value: gpaText(average))
+                                VStack(alignment: .leading) {
+                                    Text("Projected semester GPA").gradeCaption()
+                                    GradeNumber(text: gpaText(average), size: 21).foregroundStyle(theme.primary)
+                                }
                             }
+                            Spacer()
                             Button("Apply to forecasts") {
                                 goal.setForecast(after.forecastText(value), for: course)
-                                goal.manualMode = true
-                                page = .overview
-                            }.disabled(goal.lockedCourses.contains(course) || inputs.isEmpty)
+                                select(.manual)
+                            }.buttonStyle(GradeActionStyle()).disabled(goal.lockedCourses.contains(course) || inputs.isEmpty)
                         }
-                    } else {
-                        Text("Check the category percentages and weights.").foregroundStyle(.orange)
                     }
-                    Button("Reset") { save([:]) }.disabled(inputs.isEmpty)
-                }.monospacedDigit().padding(.top, 8)
-            }
+                } else {
+                    Text("Check the category percentages and weights.").foregroundStyle(.orange)
+                }
+            }.monospacedDigit().textFieldStyle(.roundedBorder).padding(.vertical, 7)
+            Divider()
         }
     }
 
@@ -406,70 +478,117 @@ struct GPAWindow: View {
 
     private var sidebar: some View {
         let published = schoolCourseByID
-        return List(selection: Binding(get: { selectedCourse }, set: { id in
-            selectedCourse = id
-            suggestedTarget = nil
-        })) {
-            Section("Subjects") {
-                ForEach(courses, id: \.id) { course in
-                    HStack(spacing: 5) {
-                        Text(course.subject).lineLimit(1)
-                        Spacer(minLength: 4)
-                        let display = published[course.id]?.percent.map(percentText) ?? published[course.id]?.level
-                            ?? publishedScore(course.id) ?? "—"
-                        Text(verbatim: display)
-                            .monospacedDigit().foregroundStyle(.secondary)
-                        if let points = published[course.id]?.points {
-                            Text(verbatim: gpaText(points))
-                                .font(.caption.weight(.semibold)).monospacedDigit()
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(theme.primary.opacity(0.14), in: Capsule())
+        let rows = courses
+        let active = activeCourse
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Subjects").fontWeight(.semibold)
+                Spacer()
+                Text(verbatim: "\(rows.count)").foregroundStyle(.secondary)
+            }.padding(.horizontal, 21).padding(.vertical, 14)
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(rows, id: \.id) { course in
+                            let source = published[course.id]
+                            let selected = course.id == active
+                            let display = source?.percent.map(percentText) ?? source?.level ?? publishedScore(course.id) ?? "—"
+                            Button {
+                                if !selected {
+                                    selectedCourse = course.id
+                                    suggestedTarget = nil
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(course.subject).font(.system(size: 14, weight: .medium)).lineLimit(2)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    HStack(spacing: 8) {
+                                        Text(verbatim: display)
+                                        Spacer(minLength: 0)
+                                        if let points = source?.points { Text(verbatim: "\(gpaText(points)) GPA") }
+                                    }.font(.system(size: 12)).monospacedDigit().foregroundStyle(selected ? theme.primary : Color.secondary)
+                                }
+                                .foregroundStyle(selected ? theme.primary : Color.primary)
+                                .padding(.horizontal, 12).padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .background(theme.primary.opacity(selected ? 0.105 : 0), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(alignment: .leading) {
+                                if selected { Capsule().fill(theme.primary).frame(width: 3, height: 28) }
+                            }
+                            .gradeHover()
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .help(course.subject)
+                            .id(course.id)
                         }
+                    }.padding(.horizontal, 9).padding(.bottom, 12)
+                }
+                .onChange(of: active, initial: true) { _, id in
+                    if let id { reader.scrollTo(id) }
+                }
+                .onMoveCommand { direction in
+                    guard let index = rows.firstIndex(where: { $0.id == active }),
+                          direction == .up || direction == .down else { return }
+                    let next = index + (direction == .up ? -1 : 1)
+                    if rows.indices.contains(next) {
+                        selectedCourse = rows[next].id
+                        suggestedTarget = nil
                     }
-                    .tag(course.id)
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.surface)
-        .onAppear { if selectedCourse == nil { selectedCourse = activeCourse } }
+        .background(theme.primary.opacity(0.032))
     }
 
     private func courseSummary(_ course: String, _ data: CourseGrades) -> some View {
         let published = schoolCourseByID[course]
-        let percentage = published?.percent
-        let official = percentage.map(percentText) ?? published?.level ?? publishedScore(course) ?? data.percent().map(percentText)
+        let official = published?.percent.map(percentText) ?? published?.level ?? publishedScore(course) ?? data.percent().map(percentText)
         return GradeSection {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(courses.first { $0.id == course }?.subject ?? course).font(.title3.weight(.semibold))
-                    Text(verbatim: official ?? "—")
-                        .font(.system(size: 39, weight: .semibold, design: .rounded)).monospacedDigit()
-                    if let published {
-                        Text("School course grade").font(.caption).foregroundStyle(.secondary)
-                        HStack {
-                            if let level = published.level, !level.isEmpty { Text(level) }
-                            if let points = published.points { Text("Course GPA Points \(gpaText(points))") }
-                            if !data.averagesItems, let estimated = data.percent() { Text("Local estimate \(percentText(estimated))") }
-                        }.font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text(publishedScore(course) == nil ? "Local course estimate" : "SchoolPal course grade")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+            HStack {
+                Text(courses.first { $0.id == course }?.subject ?? course).font(.system(size: 21, weight: .semibold))
                 Spacer()
-                Button(zh ? "单科反推" : "Score needed") {
-                    suggestedTarget = nil
-                    page = .reverse
-                }
+                Button(zh ? "单科反推" : "Score needed") { select(.reverse) }
                 Button("Course Rules…") { ruleOpen = true }
             }
-            if let percentage { ProgressView(value: min(max(percentage, 0), 100), total: 100) }
-            if let categories = published?.categories, !categories.isEmpty {
-                DisclosureGroup("School Grade Categories") {
-                    ForEach(Array(categories.enumerated()), id: \.offset) { _, item in SchoolCategoryRow(item: item) }
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                GradeNumber(text: official ?? "—", size: 36).foregroundStyle(theme.primary)
+                if let published {
+                    if published.percent != nil, let level = published.level, !level.isEmpty {
+                        Text(level).font(.title3.weight(.semibold))
+                    }
+                    if let points = published.points { Text("Course GPA Points \(gpaText(points))").font(.headline) }
+                    Spacer()
+                    if !data.averagesItems, let estimated = data.percent() {
+                        Text("Local estimate \(percentText(estimated))").gradeCaption()
+                    }
+                    Text("School course grade").gradeCaption()
+                } else {
+                    Text(publishedScore(course) == nil ? "Local course estimate" : "SchoolPal course grade").gradeCaption()
                 }
             }
+        }
+    }
+
+    private func breakdown(_ course: String, _ data: CourseGrades) -> some View {
+        let published = schoolCourseByID[course]
+        let history = (book?.categoryHistory ?? []).filter { !offline && $0.courseId == published?.id }
+        return VStack(alignment: .leading, spacing: 16) {
+            if let categories = published?.categories, !categories.isEmpty {
+                HStack {
+                    Text("School Grade Categories").gradeHeading()
+                    Spacer()
+                    Text(zh ? "权重" : "Weight").gradeCaption().frame(width: 62, alignment: .trailing)
+                    Text(zh ? "类别均分" : "Average").gradeCaption().frame(width: 184, alignment: .trailing)
+                    Text(zh ? "等级" : "Level").gradeCaption().frame(width: 40, alignment: .trailing)
+                }
+                VStack(spacing: 5) {
+                    ForEach(Array(categories.enumerated()), id: \.offset) { _, item in SchoolCategoryRow(item: item) }
+                }
+                Divider()
+            }
+            GradeTrend(observations: history, records: records(for: course), preferences: preferences)
+            Divider()
             if let ranges = published?.ranges, !ranges.isEmpty {
                 DisclosureGroup("School GPA Scale") {
                     ForEach(Array(ranges.sorted { $0.minimum > $1.minimum }.enumerated()), id: \.offset) { _, range in
@@ -527,8 +646,7 @@ struct GPAWindow: View {
         return CourseCalculator(name: name, entry: entry, model: model, data: data, initialTarget: suggestedTarget,
                                 fullSnapshot: book?.fullTaskSnapshot == true, goal: $goal,
                                 editRules: { ruleOpen = true }, showOverview: {
-                                    goal.manualMode = false
-                                    page = .overview
+                                    select(.plan(.items))
                                 }, semester: semester).id(goalKey + ruleKey(course))
     }
 
@@ -565,15 +683,19 @@ struct GPAWindow: View {
         }
         return GradeSection {
             HStack {
-                Label("Example scale comparison", systemImage: "sum").font(.headline)
+                Text("Example scale comparison").gradeHeading()
                 Spacer()
                 Picker("Display scale", selection: Binding(get: { current.maximum }, set: { value in update { $0.weightedEstimate = value == 5 } })) {
                     Text("Unweighted 4.0").tag(4)
                     Text("Weighted 5.0").tag(5)
                 }.pickerStyle(.segmented).fixedSize()
             }
-            LabeledContent("Semester total", value: display(current.total.average))
-            Text("\(current.total.courses) of \(current.eligible) courses included").font(.caption)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Semester total").gradeCaption()
+                GradeNumber(text: display(current.total.average), size: 20)
+                Spacer()
+                Text("\(current.total.courses) of \(current.eligible) courses included").gradeCaption()
+            }
             Text("90 / 80 / 70 / 60% earn 4 / 3 / 2 / 1 points. Weighted GPA adds 1 for AP or 0.5 for Honors on passing grades, up to 5. Change bonuses in Course Credits. Blank credits count as 1.").font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("Cumulative GPA across semesters") {
                 HStack {
@@ -651,37 +773,15 @@ struct GPAWindow: View {
         let rows = records(for: course)
         let pref = preferences
         let byCategory = Dictionary(grouping: rows) { pref.groups[$0.id] ?? $0.group }
-        return GradeSection {
-            Label("Published Scores", systemImage: "list.bullet.rectangle").font(.headline)
-            if !data.rule.pastPoints.isEmpty {
-                Text("Includes manually entered earlier points.").font(.caption).foregroundStyle(.secondary)
-            }
-            if rows.isEmpty { Text("No published scores for this course.").foregroundStyle(.secondary) }
-            ForEach(byCategory.keys.sorted(), id: \.self) { category in
-                let entries = byCategory[category] ?? []
-                let totals = CourseGrades(records: entries, rule: GradingRule(), excluded: pref.omitted)
-                Divider()
-                HStack {
-                    Text(LocalizedStringKey(category)).font(.subheadline.weight(.semibold)).foregroundStyle(theme.primary)
-                    Spacer()
-                    if let points = totals.totals[CourseGrades.totalGroup] {
-                        Text("\(plain(points.earned)) / \(plain(points.possible)) · \(entries.count) entries")
-                            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                    } else {
-                        Text("\(entries.count) entries").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                ForEach(entries) { row in
-                    scoreRow(row, excluded: pref.omitted.contains(row.id), categories: data.rule.weighted ? categories : [])
-                }
-            }
+        return GradeRecords(groups: byCategory, omitted: pref.omitted, hasEarlier: !data.rule.pastPoints.isEmpty) { row in
+            scoreRow(row, excluded: pref.omitted.contains(row.id), categories: data.rule.weighted ? categories : [])
         }
     }
 
     private func scoreRow(_ row: SchoolGrade, excluded: Bool, categories: [String]) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(row.title).fontWeight(.medium).lineLimit(1)
+                Text(row.title).fontWeight(.medium).lineLimit(2).help(row.title)
                 HStack(spacing: 5) {
                     if let day = row.day { Text(day) }
                     if row.exempt || excluded { Text("Excluded") }
@@ -690,8 +790,12 @@ struct GPAWindow: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if !excluded && !row.exempt, let percent = row.points?.percent {
+                GradeBar(fraction: percent / 100).frame(width: 78).help(rateText(percent))
+            }
             if let score = row.score.map({ $0 + (row.total.map { " / " + $0 } ?? "") }) ?? row.level {
-                Text(score).fontWeight(.semibold).monospacedDigit()
+                Text(score).fontWeight(.semibold).monospacedDigit().frame(minWidth: 95, alignment: .trailing)
+                    .foregroundStyle(excluded || row.exempt ? Color.secondary : .primary)
             } else {
                 Text("Score Missing").font(.caption).foregroundStyle(.secondary)
             }
@@ -714,9 +818,9 @@ struct GPAWindow: View {
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 .accessibilityLabel("Score Options")
-            }
+            } else { Color.clear.frame(width: 29, height: 1) }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 6).gradeHover()
     }
 
     private func input(_ title: LocalizedStringKey, text: Binding<String>) -> some View {
@@ -823,12 +927,83 @@ struct GPAWindow: View {
     }
 }
 
+/// Keep keystrokes local to the transcript. Never recompute GPA from a filtered score list.
+private struct GradeRecords<Row: View>: View {
+    let groups: [String: [SchoolGrade]]
+    let omitted: Set<String>
+    let hasEarlier: Bool
+    @ViewBuilder var row: (SchoolGrade) -> Row
+    @State private var query = ""
+    @State private var category: String?
+    @Environment(\.deskTheme) private var theme
+    @Environment(\.locale) private var locale
+    private var zh: Bool { locale.identifier.hasPrefix("zh") }
+
+    var body: some View {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let active = category.flatMap { groups[$0] == nil ? nil : $0 }
+        let visible = groups.keys.sorted().compactMap { key -> (String, [SchoolGrade])? in
+            guard active == nil || active == key else { return nil }
+            let entries = (groups[key] ?? []).filter {
+                needle.isEmpty || $0.title.localizedCaseInsensitiveContains(needle) || ($0.day ?? "").contains(needle)
+            }
+            return entries.isEmpty ? nil : (key, entries)
+        }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Published Scores").gradeHeading()
+                Spacer()
+                if !groups.isEmpty {
+                    Picker("Category", selection: Binding(get: { active }, set: { category = $0 })) {
+                        Text(zh ? "全部类别" : "All categories").tag(nil as String?)
+                        ForEach(groups.keys.sorted(), id: \.self) { name in
+                            Text(LocalizedStringKey(name)).tag(Optional(name))
+                        }
+                    }.labelsHidden().frame(maxWidth: 190, alignment: .trailing)
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField(zh ? "搜索项目或日期" : "Find title or date", text: $query).textFieldStyle(.plain)
+                        if !query.isEmpty {
+                            Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).foregroundStyle(.secondary)
+                                .accessibilityLabel(zh ? "清空搜索" : "Clear search")
+                        }
+                    }
+                    .padding(7).frame(width: 210)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            if hasEarlier { Text("Includes manually entered earlier points.").gradeCaption() }
+            if groups.isEmpty {
+                Text("No published scores for this course.").foregroundStyle(.secondary)
+            } else if visible.isEmpty {
+                Text(zh ? "没有匹配的成绩记录" : "No matching scores").foregroundStyle(.secondary)
+                    .padding(.vertical, 20)
+            }
+            LazyVStack(spacing: 0) {
+                ForEach(visible, id: \.0) { name, rows in
+                    HStack {
+                        Text(LocalizedStringKey(name)).fontWeight(.semibold).foregroundStyle(theme.primary)
+                        Spacer()
+                        if needle.isEmpty, let total = CourseGrades(records: rows, rule: GradingRule(), excluded: omitted).totals[CourseGrades.totalGroup] {
+                            Text("\(plain(total.earned)) / \(plain(total.possible)) · \(rows.count) entries")
+                        } else {
+                            Text("\(rows.count) entries")
+                        }
+                    }.gradeCaption().monospacedDigit().padding(9)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+                    ForEach(rows) { item in row(item).padding(.horizontal, 9) }
+                }
+            }
+        }
+    }
+}
+
 private struct SchoolCategoryRow: View {
     let item: SchoolGradeCategory
     @Environment(\.locale) private var locale
 
     var body: some View {
-        let grade = [item.score.map(plain), item.level].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " / ")
         let name = locale.identifier.hasPrefix("en") && !item.englishName.isEmpty ? item.englishName : item.name
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -838,10 +1013,17 @@ private struct SchoolCategoryRow: View {
                 }
                 Spacer()
                 Text(item.weight.map(percentText) ?? "—")
-                    .frame(minWidth: 58, alignment: .trailing)
-                Text(grade.isEmpty ? "—" : grade)
-                    .frame(minWidth: 95, alignment: .trailing)
-            }.monospacedDigit()
+                    .frame(width: 62, alignment: .trailing).foregroundStyle(.secondary)
+                HStack(spacing: 9) {
+                    if let score = item.score {
+                        GradeBar(fraction: score / 100)
+                        Text(plain(score)).fontWeight(.semibold).frame(width: 55, alignment: .trailing)
+                    } else {
+                        Text(verbatim: "—").foregroundStyle(.secondary)
+                    }
+                }.frame(width: 184, alignment: .trailing)
+                Text(item.level ?? "—").frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
+            }.monospacedDigit().frame(minHeight: 22)
             ForEach(Array(item.children.enumerated()), id: \.offset) { _, child in
                 SchoolCategoryRow(item: child).padding(.leading, 14)
             }
@@ -850,14 +1032,11 @@ private struct SchoolCategoryRow: View {
 }
 
 private struct GradeSection<Content: View>: View {
-    @Environment(\.deskTheme) private var theme
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(15)
-            .background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -882,8 +1061,8 @@ private struct CourseRuleEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title2.weight(.semibold))
-            Text("Course Rules").font(.headline)
+            Text("Course Rules").gradeCaption()
+            Text(title).font(.title.weight(.semibold)).lineLimit(2)
             Form {
                 TextField("Credits", text: $draft.credits)
                 TextField("GPA Bonus", text: $draft.bonus)
@@ -912,7 +1091,7 @@ private struct CourseRuleEditor: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Text("Earlier Points").font(.headline)
+            Text("Earlier Points").gradeHeading()
             Text("Enter only points from grades absent from the list.")
                 .font(.caption).foregroundStyle(.secondary)
             ScrollView {
@@ -929,14 +1108,15 @@ private struct CourseRuleEditor: View {
                             }.textFieldStyle(.roundedBorder)
                         }
                     }
-                }.padding(.vertical, 1)
-            }
+                }.padding(10)
+            }.background(Color.primary.opacity(0.03))
+            Divider()
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") { commit() }.keyboardShortcut(.defaultAction).disabled(!valid)
             }
-        }.padding(20).frame(width: 490, height: 425)
+        }.gradeSheet(width: 565, height: 525)
     }
 
     private var activeGroups: [String] { draft.weighted ? groupNames : [CourseGrades.totalGroup] }
@@ -972,12 +1152,12 @@ private struct GPAScaleEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("GPA Scale").font(.title2.weight(.semibold))
+            Text("GPA Scale").font(.title.weight(.semibold))
             Text("Enter one minimum percentage and GPA pair per line, for example 90=4.0. Include a 0% row.")
                 .foregroundStyle(.secondary)
             TextEditor(text: $initial).font(.system(.body, design: .monospaced))
-                .padding(6).border(.quaternary)
-            Button("Fill Example Scale") { initial = GPAScale.example }.buttonStyle(.link)
+                .padding(10).scrollContentBackground(.hidden).background(Color.primary.opacity(0.04))
+            Button("Fill Example Scale") { initial = GPAScale.example }.buttonStyle(.borderless)
             Text("The example is for simulation. Use the school’s scale for your courses.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
@@ -986,7 +1166,7 @@ private struct GPAScaleEditor: View {
                 Button("Save") { save(initial); dismiss() }.keyboardShortcut(.defaultAction)
                     .disabled(!initial.isEmpty && GPAScale(initial) == nil)
             }
-        }.padding(20).frame(width: 410, height: 322)
+        }.gradeSheet(width: 475, height: 385)
     }
 }
 

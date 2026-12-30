@@ -652,6 +652,22 @@ class SyncTests(unittest.TestCase):
             self.assertEqual({card["id"] for card in cards}, {"old", "task/1"})
             self.assertTrue(next(card for card in cards if card["id"] == "old")["indexed_only"])
 
+    def test_planner_keeps_active_deadlines_from_the_semester_index(self):
+        base = dict(FakeClient().rows[0], beginTime="2026-09-01T10:00:00")
+        rows = [dict(base, id="open"), dict(base, id="late", endTime="2026-11-09T14:00:00"),
+                dict(base, id="old", endTime="2026-09-30T23:59:59"), dict(base, id="done", finishState=1),
+                dict(base, id="closed", isFirstSubmissionClosed=True), dict(base, id="exempt", finishState=6),
+                dict(base, id="unknown", finishState=None), dict(base, id="no-due", endTime=None)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root, client = Path(tmp), FakeClient(rows)
+            app.sync(client, root, NOW)
+            cards = desktop_bridge.snapshot(root)["tasks"]
+            self.assertEqual(client.detail_requests, [])
+            self.assertEqual(len(cards), len(rows))
+            self.assertTrue(all(card["indexed_only"] for card in cards))
+            self.assertEqual({card["id"] for card in cards if card["pending"]}, {"open", "late"})
+            self.assertTrue(all(card["status"] == "未提交" for card in cards if card["pending"]))
+
     def test_previous_month_is_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, client = Path(tmp), FakeClient()

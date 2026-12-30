@@ -161,6 +161,7 @@ struct AssignmentFilters: Codable, Equatable {
 
 enum DeadlinePriority: String, CaseIterable {
     case overdue = "Overdue", today = "Due Today", soon = "Within 72 hours", later = "Later"
+    static let warningInterval: TimeInterval = 72 * 3600
 }
 
 struct Assignment: Decodable, Identifiable, Equatable {
@@ -204,7 +205,7 @@ struct Assignment: Decodable, Identifiable, Equatable {
         guard !isGraded, pending, kind != "record", let deadline = Beijing.parse(due) else { return nil }
         if deadline < now { return .overdue }
         if Beijing.calendar.isDate(deadline, inSameDayAs: now) { return .today }
-        return deadline.timeIntervalSince(now) <= 72 * 3600 ? .soon : .later
+        return deadline.timeIntervalSince(now) <= DeadlinePriority.warningInterval ? .soon : .later
     }
 
     func overdue(at now: Date) -> Bool {
@@ -251,7 +252,7 @@ struct AssignmentSnapshot: Decodable {
         if timetable?.courses.contains(where: { $0.contains(previous) != $0.contains(current) }) == true { return true }
         return tasks.contains { task in
             guard task.pending, let due = Beijing.parse(task.due) else { return false }
-            let soon = due.addingTimeInterval(-72 * 3600)
+            let soon = due.addingTimeInterval(-DeadlinePriority.warningInterval)
             return (previous <= due && current >= due) || (previous < soon && current >= soon)
         }
     }

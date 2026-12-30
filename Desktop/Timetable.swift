@@ -76,7 +76,7 @@ struct Timetable: Codable {
 }
 
 enum DeskPage: String, CaseIterable, Identifiable {
-    case assignments = "Assignments", timetable = "Timetable", grades = "Grades"
+    case assignments = "Assignments", timetable = "Timetable", grades = "Grades", planner = "Planner"
     var id: Self { self }
 }
 

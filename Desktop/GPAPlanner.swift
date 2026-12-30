@@ -75,6 +75,9 @@ struct GPAPlanner: View {
     let schoolScale: Bool
     let exampleScale: Bool
     @Binding var goal: GoalSettings
+    @Binding var mode: Mode
+    @Binding var trial: GradeTrial
+    @Binding var undo: GoalSettings?
     let editCredits, editScale, editTasks: () -> Void
     let openCourse: (String, Double?) -> Void
     @Environment(\.locale) private var locale
@@ -98,50 +101,35 @@ struct GPAPlanner: View {
     }
 
     enum Mode { case items, quick, target }
-    @State private var mode = Mode.items
-    @State private var trial = GradeTrial()
-    @State private var undo: GoalSettings?
     private var zh: Bool { locale.identifier.hasPrefix("zh") }
 
     private var guided: Bool { schoolScale && goal.manualMode != true }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                if guided {
-                    Picker("Calculation", selection: $mode) {
-                        Text(zh ? "逐项试算" : "By item").tag(Mode.items)
-                        Text(zh ? "快速试算" : "Quick forecast").tag(Mode.quick)
-                        Text(zh ? "目标反推" : "GPA target").tag(Mode.target)
-                    }.labelsHidden().pickerStyle(.segmented).fixedSize().controlSize(.large)
-                    Picker("Period", selection: Binding(get: { goal.options.includeFinals }, set: { value in
-                        goal.options.includeFinals = value
-                        if !value { goal.options.scope = .all }
-                    })) {
-                        Text(locale.identifier.hasPrefix("zh") ? "只算平时" : "Coursework").tag(false)
-                        Text(locale.identifier.hasPrefix("zh") ? "含期末" : "With finals").tag(true)
-                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                } else if schoolScale {
-                    Button("Back to tasks and finals") { goal.manualMode = false }
-                }
-                if !guided {
-                    Text("Target GPA").foregroundStyle(.secondary)
-                    TextField("Target GPA", text: $goal.target).labelsHidden().frame(width: 72)
-                        .monospacedDigit().textFieldStyle(.roundedBorder)
-                }
-                Spacer()
+            HStack(spacing: 14) {
                 Picker("GPA period", selection: $goal.cumulative) {
                     Text("Semester").tag(false)
                     Text("Cumulative").tag(true)
                 }.labelsHidden().fixedSize()
-                Menu {
-                    Button("Course Credits…", action: editCredits)
-                    if !schoolScale { Button("GPA Scale…", action: editScale) }
-                    if guided { Button("Course forecasts") { goal.manualMode = true } }
-                    Button("Multi-Course Scenario…", action: editTasks)
-                        .disabled(entries.isEmpty || goal.prior == nil)
-                    if guided {
-                        Divider()
+                if guided {
+                    Toggle(zh ? "计入期末" : "Include finals", isOn: Binding(get: { goal.options.includeFinals }, set: { value in
+                        goal.options.includeFinals = value
+                        if !value { goal.options.scope = .all }
+                    })).toggleStyle(.switch).controlSize(.small)
+                } else {
+                    Text("Target GPA").foregroundStyle(.secondary)
+                    TextField("Target GPA", text: $goal.target).labelsHidden().frame(width: 72)
+                        .monospacedDigit().textFieldStyle(.roundedBorder)
+                }
+                Text(zh ? "纳入 \(entries.count) 门课" : "\(entries.count) courses included").gradeCaption()
+                Spacer()
+                Button("Course Credits", action: editCredits).buttonStyle(.borderless)
+                Button("Multi-Course Scenario", action: editTasks).buttonStyle(.borderless)
+                    .disabled(entries.isEmpty || goal.prior == nil)
+                if !schoolScale { Button("GPA Scale…", action: editScale) }
+                if guided {
+                    Menu {
                         Toggle("Protect current tiers", isOn: Binding(get: { goal.protectTiers == true },
                                                                       set: { goal.protectTiers = $0 }))
                         Button("Reset assumptions") {
@@ -150,8 +138,8 @@ struct GPAPlanner: View {
                             goal.protectTiers = nil
                             mode = .items
                         }.disabled(goal.remaining?.isEmpty != false && goal.protectTiers != true)
-                    }
-                } label: { Label("More options", systemImage: "slider.horizontal.3") }.fixedSize()
+                    } label: { Label("More options", systemImage: "slider.horizontal.3") }.fixedSize()
+                }
             }
             if goal.cumulative {
                 HStack {
@@ -173,7 +161,7 @@ struct GPAPlanner: View {
                 manual
             }
         }
-        .padding(18).background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var manual: some View {
@@ -189,12 +177,10 @@ struct GPAPlanner: View {
         }
         return VStack(alignment: .leading, spacing: 14) {
             let complete = missing.isEmpty && invalid.isEmpty && !entries.isEmpty
-            HStack(spacing: 20) {
-                metric("Current GPA", current)
-                metric("Forecast GPA", complete ? estimate?.average : nil, color: theme.primary)
-                metric("Gap to goal", complete ? plan.map { max(0, (goal.targetValue ?? 0) - $0.current) } : nil)
-                metric("Weighted limit", goal.prior.flatMap { GoalCourse.maximum(entries, prior: $0) })
-            }
+            GradeForecast(current: current, forecast: complete ? estimate?.average : nil,
+                          target: goal.targetValue, limit: goal.prior.flatMap { GoalCourse.maximum(entries, prior: $0) },
+                          theoretical: true)
+            Divider()
             if entries.isEmpty {
                 Text("No included GPA courses.").foregroundStyle(.secondary)
             } else if !missing.isEmpty {
@@ -210,7 +196,7 @@ struct GPAPlanner: View {
             }
             Divider()
             HStack {
-                Text("Course forecasts").font(.headline)
+                Text("Course forecasts").gradeHeading()
                 Text("Leave blank to use the current grade.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Clear forecasts") { goal.forecasts = nil }
@@ -236,14 +222,6 @@ struct GPAPlanner: View {
         }
     }
 
-    private func metric(_ title: LocalizedStringKey, _ value: Double?, color: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.subheadline).foregroundStyle(.secondary)
-            Text(verbatim: value.map(number) ?? "—")
-                .font(.system(size: 29, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(color)
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     @ViewBuilder private func recommendation(_ plan: SemesterGoal, target: Double) -> some View {
         if plan.current + 1e-10 >= target {
             Label("Forecast meets the target", systemImage: "checkmark.circle.fill").foregroundStyle(theme.primary)
@@ -260,11 +238,11 @@ struct GPAPlanner: View {
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 Button("Apply plan") {
                     for change in plan.changes { goal.setForecast(String(change.threshold), for: change.id) }
-                }
+                }.buttonStyle(GradeActionStyle())
             }
             ForEach(plan.changes) { change in
                 HStack {
-                    Button(change.course.name) { openCourse(change.id, change.threshold) }.buttonStyle(.link)
+                    Button(change.course.name) { openCourse(change.id, change.threshold) }.buttonStyle(.borderless).foregroundStyle(theme.primary)
                     Spacer()
                     Text(verbatim: "\(percent(change.currentPercent)) → \(percent(change.threshold))   (+\(percent(change.rise)))")
                     Text(verbatim: "GPA  \(number(change.points))").frame(width: 108, alignment: .trailing)
@@ -274,7 +252,7 @@ struct GPAPlanner: View {
     }
 
     private var table: some View {
-        Grid(alignment: .trailing, horizontalSpacing: 16, verticalSpacing: 7) {
+        Grid(alignment: .trailing, horizontalSpacing: 14, verticalSpacing: 9) {
             GridRow {
                 Text("Subjects").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Credits")
@@ -284,7 +262,7 @@ struct GPAPlanner: View {
                 Text("Forecast %")
                 Text("Points change")
                 Text("Lock")
-            }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            }.gradeCaption()
             ForEach(entries) { course in
                 Divider().gridCellUnsizedAxes(.horizontal)
                 let locked = goal.lockedCourses.contains(course.id)
@@ -293,7 +271,7 @@ struct GPAPlanner: View {
                     Button { openCourse(course.id, course.nextTier?.minimum) } label: {
                         Text(verbatim: course.name).lineLimit(1).truncationMode(.middle)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.link).help(course.name)
+                    }.buttonStyle(.plain).fontWeight(.medium).gradeHover().help(course.name)
                     Text(verbatim: (course.credits.map(number) ?? "—") + (course.assumedCredit ? "*" : ""))
                     Text(verbatim: course.percent.map(percent) ?? "—")
                     Text(verbatim: course.holdPercent.map(percent) ?? "—").foregroundStyle(.secondary)
@@ -301,7 +279,7 @@ struct GPAPlanner: View {
                         Button(percent(next.minimum) + " · " + number(next.points + course.bonus)) {
                             goal.setForecast(String(next.minimum), for: course.id)
                         }
-                            .buttonStyle(.link).disabled(locked).help("Use next tier in forecast")
+                            .buttonStyle(.borderless).foregroundStyle(theme.primary).disabled(locked).help("Use next tier in forecast")
                     } else {
                         Text(verbatim: "—").foregroundStyle(.secondary)
                     }

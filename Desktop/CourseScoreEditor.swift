@@ -47,8 +47,8 @@ struct CourseScoreEditor: View {
             } else if !model.valid {
                 Text("Insufficient category data or archived grade. Keeping current points.")
             } else {
-                Text(zh ? "按原满分填，留空跟随均分。手填后自动固定，点锁图标可允许调整。取消勾选则不计入。" :
-                     "Enter raw marks or leave blank for the average. Typing pins a score. Unlock to allow changes, or uncheck to exclude.")
+                Text(zh ? "按原满分填，留空沿用均分。手填后自动固定，点锁可解除，取消勾选则不计入。" :
+                     "Use raw marks. Blanks follow the average. Typing pins a mark. Unlock to adjust or uncheck to exclude.")
                     .font(.callout).foregroundStyle(.secondary)
                 if settings.taskRate != nil {
                     Button(zh ? "取消目标反推的平时得分率" : "Clear target coursework rate") { edit { $0.taskRate = nil } }
@@ -56,7 +56,7 @@ struct CourseScoreEditor: View {
                 ForEach(model.groups.filter { !$0.items.isEmpty }) { group in
                     Divider()
                     HStack {
-                        Text(group.id + " · " + rateText(group.weight)).fontWeight(.semibold)
+                        Text(group.id + " · " + rateText(group.weight)).fontWeight(.semibold).foregroundStyle(theme.primary)
                         if let score = group.score {
                             Text((zh ? "均分 " : "Average ") + rateText(score)).foregroundStyle(.secondary)
                         }
@@ -76,7 +76,7 @@ struct CourseScoreEditor: View {
                 if goal.options.includeFinals && model.hasExam {
                     Divider()
                     HStack {
-                        Text((zh ? "考试类别 " : "Exam category ") + rateText(model.examCategoryWeight)).fontWeight(.semibold)
+                        Text((zh ? "考试类别 " : "Exam category ") + rateText(model.examCategoryWeight)).fontWeight(.semibold).foregroundStyle(theme.primary)
                         Spacer()
                         if model.combinedExam {
                             Stepper((zh ? "其中期末占 " : "Final share ") + "\(settings.examShare)%",
@@ -99,9 +99,9 @@ struct CourseScoreEditor: View {
                         }
                     }
                 }
-                if !model.groups.isEmpty { addItem }
+                if !model.groups.isEmpty { Divider(); addItem }
             }
-        }.padding(14).textFieldStyle(.roundedBorder).background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+        }.textFieldStyle(.roundedBorder).monospacedDigit().gradeInset()
     }
 
     private func itemLine(_ item: RemainingItem) -> some View {
@@ -127,7 +127,7 @@ struct CourseScoreEditor: View {
                     let raw = settings.scores?[item.id] ?? String(input.score)
                     edit { $0.setScore(raw, id: item.id, pin: !input.pinned) }
                 } label: {
-                    Image(systemName: input.pinned ? "lock.fill" : "lock.open").foregroundStyle(input.pinned ? theme.primary : Color.secondary)
+                    Image(systemName: input.pinned ? "lock.fill" : "lock.open").foregroundStyle(input.pinned ? theme.primary : Color.secondary).frame(width: 24, height: 24).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(input.pinned ? (zh ? "允许调整" : "Allow changes") : (zh ? "固定分数" : "Pin score"))
                 if let change = row?.changes[item.id] {
                     Text((zh ? "建议 " : "Aim for ") + scoreText(change)).foregroundStyle(theme.primary).fontWeight(.medium)
@@ -163,7 +163,7 @@ struct CourseScoreEditor: View {
                     $0.omitted.remove(item.id)
                     $0.categories?[item.id] = nil
                 }
-            }.buttonStyle(.link)
+            }.buttonStyle(.borderless).foregroundStyle(theme.primary)
         }
     }
 
@@ -188,7 +188,7 @@ struct CourseScoreEditor: View {
                     $0.categories = map
                 }
                 title = ""
-            }.disabled(max <= 0 || group.isEmpty || name.isEmpty)
+            }.buttonStyle(GradeActionStyle()).disabled(max <= 0 || group.isEmpty || name.isEmpty)
         }
     }
 }

@@ -24,6 +24,16 @@ extension EnvironmentValues {
 
 struct AppearanceSurface: ViewModifier {
     @AppStorage("appearanceTheme") private var theme: DeskTheme = .otter
+
+    func body(content: Content) -> some View {
+        content.modifier(ThemeSurface(theme: theme))
+    }
+}
+
+// The settings sheet passes the same selection to both its palette and its
+// theme buttons. Keep its view identity (including drafts and scroll position).
+struct ThemeSurface: ViewModifier {
+    let theme: DeskTheme
     @State private var systemScheme: ColorScheme?
 
     private static func scheme(_ appearance: NSAppearance) -> ColorScheme {
@@ -39,7 +49,7 @@ struct AppearanceSurface: ViewModifier {
         return content.environment(\.deskTheme, theme)
             .environment(\.deskSystemScheme, system)
             .environment(\.colorScheme, theme == .classic ? system : .light)
-            .preferredColorScheme(theme == .classic ? nil : .light)
+            .preferredColorScheme(theme == .classic ? system : .light)
             .tint(theme.primary)
             .onReceive(Self.schemeUpdates) { value in
                 if systemScheme != value { systemScheme = value }
@@ -196,7 +206,7 @@ enum AppIconChoice: String, CaseIterable {
 
 struct AppearanceSettings: View {
     @Environment(\.deskSystemScheme) private var systemScheme
-    @AppStorage("appearanceTheme") private var theme: DeskTheme = .otter
+    @Binding var theme: DeskTheme
     @AppStorage("appearanceIcon") private var icon: AppIconChoice = .bookOtter
     @AppStorage("iconBackgroundEnabled") private var backgroundEnabled = true
     @State private var iconFailed = false

@@ -75,28 +75,15 @@ struct AssignmentWindow: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            ThemeMascot(fallback: "checklist")
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Assignment Overview").font(.system(size: 27, weight: .semibold))
-                Text(Beijing.dayLabel(store.now)).font(.subheadline).foregroundStyle(.secondary)
-            }
-            Spacer()
-            DeskTabs(page: $store.page)
+        DeskHeader(store: store, icon: "checklist", title: Text("Assignment Overview"),
+                   subtitle: Text(Beijing.dayLabel(store.now))) {
             Button("AI Assistant") { store.assistant.present(store.selectedID) }
             Button { store.sync() } label: {
                 Label(store.working == "sync" ? LocalizedStringKey("Syncing…") : "Sync Now", systemImage: "arrow.clockwise")
             }
             .disabled(store.working != nil)
             .keyboardShortcut("r", modifiers: .command)
-            Button { store.settingsOpen = true } label: { Label("Settings", systemImage: "gearshape") }
         }
-        .controlSize(.large)
-        .padding(.horizontal, 22)
-        .padding(.top, 16)
-        .padding(.bottom, 14)
-        .background(theme.header)
-        .overlay(alignment: .bottom) { if theme != .classic { Rectangle().fill(theme.accent).frame(height: 2) } }
     }
 
     private var controls: some View {
@@ -263,7 +250,7 @@ struct AssignmentWindow: View {
     }
 }
 
-private struct CompletionActions: View {
+struct CompletionActions: View {
     let task: Assignment
     @ObservedObject var store: AssignmentStore
     var body: some View {
@@ -279,7 +266,7 @@ private struct CompletionActions: View {
     }
 }
 
-private struct PinMenu: View {
+struct PinMenu: View {
     let task: Assignment
     @ObservedObject var store: AssignmentStore
 
@@ -767,7 +754,7 @@ private struct AttachmentRow: View {
 }
 
 struct AssignmentSettings: View {
-    @Environment(\.deskTheme) private var theme
+    @AppStorage("appearanceTheme") private var theme: DeskTheme = .otter
     @ObservedObject var store: AssignmentStore
     @ObservedObject var assistant: HomeworkAssistant
     @Environment(\.dismiss) private var dismiss
@@ -776,19 +763,35 @@ struct AssignmentSettings: View {
     @State private var password = ""
 
     var body: some View {
-        ScrollView {
-        VStack(alignment: .leading, spacing: 17) {
-            HStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                Image(systemName: "gearshape.fill").foregroundStyle(theme.primary).font(.title3)
                 Text("Settings").font(.title2.weight(.semibold))
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .buttonStyle(.borderedProminent)
                     .disabled(store.working == "configure")
             }
+            .padding(.horizontal, 23).padding(.vertical, 14)
+            .background(theme.surface)
+            .overlay(alignment: .bottom) { Rectangle().fill(theme.accent).frame(height: 2) }
+            ScrollView { settingsContent }
+                .scrollContentBackground(.hidden)
+                .background(theme.background)
+        }
+        .frame(width: 520, height: 680)
+        .sheet(isPresented: $store.schoolLoginOpen) { SchoolLoginSheet(store: store) }
+        .onChange(of: store.snapshot.autoLogin) { _, enabled in if enabled { editLogin = false } }
+        .modifier(ThemeSurface(theme: theme))
+    }
+
+    private var settingsContent: some View {
+        VStack(alignment: .leading, spacing: 17) {
             AccountSettingsView(store: store)
             Divider()
             LanguageSettings()
             Divider()
-            AppearanceSettings()
+            AppearanceSettings(theme: $theme)
             Divider()
             DesktopWidgetSettings(store: store)
             Divider()
@@ -870,10 +873,6 @@ struct AssignmentSettings: View {
             HomeworkAISettings(assistant: assistant)
         }
         .padding(23)
-        }
-        .frame(width: 520, height: 680)
-        .sheet(isPresented: $store.schoolLoginOpen) { SchoolLoginSheet(store: store) }
-        .onChange(of: store.snapshot.autoLogin) { _, enabled in if enabled { editLogin = false } }
     }
 }
 

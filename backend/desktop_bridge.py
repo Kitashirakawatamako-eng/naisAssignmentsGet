@@ -224,6 +224,7 @@ def grade_snapshot(root, state, subjects):
 def snapshot(root, model_dir=None):
     latest = school.load_latest_report(root)
     checked_at = school.due_date(latest.get("checked_at"))
+    recent_start = school.task_window_start(checked_at) if checked_at else None
     daily = school.load_json(root / "data/report-days" / f"{checked_at:%Y-%m-%d}.json", {}) if checked_at else {}
     current = {task["id"]: task for task in latest.get("tasks", [])}
     notes = school.load_json(root / "data/任务中文备注.json", {})
@@ -252,6 +253,14 @@ def snapshot(root, model_dir=None):
         if not assigned:
             assigned = school.due_date(state.get(ident, {}).get("first_seen"))
         due = school.due_date(task.get("due"))
+        # A long project may have started before the detail window but still have
+        # a current deadline. Only trust explicit open states in a list-only row.
+        bucket = submission_bucket(task)
+        explicit_open = bucket == "unsubmitted" or (
+            task.get("kind") == "confirm" and str(task.get("submission_state")) == "2")
+        actionable = pending(task)
+        active = ident in current or (indexed_only and explicit_open and actionable and
+                                     recent_start is not None and due is not None and due >= recent_start)
         grade = grades.get(ident) or grade_label(task.get("grade"))
         graded = grade is not None or (
             str(task.get("submission_state")) == "4" and task.get("status") != "免交")
@@ -262,9 +271,9 @@ def snapshot(root, model_dir=None):
             "translated": translated, "original_title": task["title"], "original": task.get("content") or "",
             "detail_pending": bool(task.get("detail_pending")),
             "kind": task.get("kind", "uncertain"),
-            "status": "已批改" if graded else display_status(task, ident in current),
-            "submission_bucket": submission_bucket(task),
-            "pending": not graded and ident in current and pending(task),
+            "status": "已批改" if graded else display_status(task, active),
+            "submission_bucket": bucket,
+            "pending": not graded and active and actionable,
             "grade": grade,
             "assigned_day": assigned.date().isoformat() if assigned else None,
             "due": due.isoformat(timespec="seconds") if due else None,

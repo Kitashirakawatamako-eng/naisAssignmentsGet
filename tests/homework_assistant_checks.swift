@@ -56,6 +56,7 @@ import SwiftUI
         try await checkAnswerWorkflow(in: dir)
         try checkDraftHistory(in: dir)
         checkDeadlinesAndTimetable()
+        checkSemesterTimeline()
         try checkWidgetAndAttachmentLibrary(in: dir)
         checkGradeAnalysis()
         checkGradeQueue()
@@ -440,6 +441,14 @@ import SwiftUI
     }
 
     static func checkGradeAnalysis() {
+        // A single result must not collapse the axis. Include both the estimate and target.
+        let close = gradeAxis([3.92, 4, 4.06], step: 0.25)
+        assert(close == 3.75...4.25)
+        assert(gradeAxis([0], step: 5) == 0...5)
+        assert(gradeAxis([95, 95], step: 5) == 90...100)
+        assert(gradeAxis([.nan, .infinity], step: 5) == 0...1)
+        assert(gradeAxis([0, 100, 105], step: 5).contains(105))
+
         let score = SchoolGrade(id: "1", course: "math", subject: "Math", title: "Grade", category: "Work",
                                 day: "2026-11-20", score: "340", total: "400", level: nil, exempt: false)
         var preferences = GradePreferences()
@@ -998,6 +1007,100 @@ import SwiftUI
         let refreshed = DraftArchive.scan(root: root)
         assert(refreshed.entries.count == 4 && refreshed.entries[0].total == 1)
         print("Passed: local answer history, filters, Markdown excerpts, versions, legacy files and refresh.")
+    }
+
+    static func checkSemesterTimeline() {
+        let now = Beijing.parse("2026-12-29T00:00:00+08:00")!
+        func sample(_ id: String, _ seconds: TimeInterval? = nil, course: String = "math",
+                    assigned: String? = nil, pending: Bool = true, kind: String = "assignment",
+                    grade: String? = nil) -> Assignment {
+            let due = seconds.map { ISO8601DateFormatter().string(from: now.addingTimeInterval($0)) }
+            return Assignment(id: id, course: course, subject: course, title: id, brief: id, kind: kind,
+                              status: pending ? "未提交" : "已提交", submissionBucket: pending ? "unsubmitted" : "submitted",
+                              originalTitle: id, original: "", taskType: "", submission: nil, grade: grade,
+                              assignedDay: assigned, due: due, actions: [], attachments: [],
+                              pending: pending, translated: false, detailPending: false)
+        }
+        let limit = 72.0 * 3600
+        let tasks = [
+            sample("overdue", -1), sample("today", 0, assigned: "2026-09-01"),
+            sample("limit", limit, course: "science"), sample("later", limit + 1),
+            sample("submitted", 10, pending: false), sample("graded", 10, grade: "0 / 100"),
+            sample("done", 30).resolvingCompletion(true),
+            sample("record", 10, assigned: "2026-09-02", kind: "record"),
+            sample("fallback", assigned: "2026-12-29"), sample("unknown", assigned: "0001-01-01")
+        ]
+        let index = SemesterIndex(tasks.reversed() + [tasks[0]])
+        var view = SemesterSelection()
+        func timeline(_ date: Date = now) -> SemesterTimeline {
+            SemesterTimeline(index: index, startDay: "2026-09-01", endDay: "2026-12-31", selection: view, now: date)
+        }
+        let term = timeline()
+        assert(term.total == tasks.count && term.shown == term.total && term.undated == 1)
+        assert(term.pending == 6 && term.urgent == 3 && timeline(now.addingTimeInterval(1)).urgent == 4)
+        assert(term.days.first?.id == "2026-09-02" && term.days.last?.id == "undated")
+        assert(term.days.last?.entries.first?.id == "unknown")
+        assert(term.days.first { $0.id == "2026-12-29" }?.entries.last?.id == "fallback")
+        assert(term.initialDay(now: now, selection: view) == "2026-12-29")
+        assert(Beijing.day(term.end) == "2027-01-01" && term.cells.reduce(0) { $0 + $1.count } == 9)
+        assert(term.cells.reduce(0) { $0 + $1.urgent } == term.urgent)
+        // Tuesday 1 September through Friday 1 January, padded with no
+        // interactive dates outside the semester. Count each calendar day once.
+        assert(term.cells.count == 123 && term.weeks == 18 && term.leadingDays == 1)
+        assert(term.cell(week: 0, weekday: 0) == nil && term.cell(week: 0, weekday: 1)?.date == term.start)
+        assert(term.cell(week: 0, weekday: 1)?.level == 0 && term.cell(week: 0, weekday: 2)?.level == 1)
+        assert(term.cell(week: 17, weekday: 4)?.date == term.end && term.cell(week: 17, weekday: 5) == nil)
+        let allDates = (0..<term.weeks).flatMap { week in
+            (0..<7).compactMap { term.cell(week: week, weekday: $0)?.date }
+        }
+        assert(allDates == term.cells.map(\.date) && Set(allDates).count == term.cells.count)
+        let today = term.cell(week: 17, weekday: 1)!
+        assert(today.date == now && today.level == 4 && today.count == 5 && today.pending == 2 && today.urgent == 1)
+        view.focus = today.date
+        assert(timeline().shown == 5 && timeline().days.count == 1 && timeline().cells.map(\.count) == term.cells.map(\.count))
+        view.focus = term.start
+        assert(timeline().days.isEmpty && timeline().selected?.count == 0)
+        view.focus = nil
+        view.lastTask = "record"
+        assert(timeline().initialDay(now: now, selection: view) == "2026-09-02")
+        view.lastTask = nil
+        view.filter = .urgent
+        let urgent = timeline()
+        assert(urgent.days.flatMap(\.entries).map(\.id) == ["overdue", "today", "limit"])
+        assert(urgent.initialDay(now: now, selection: view) == "2026-12-28")
+        view.course = "science"
+        assert(timeline().total == 1 && timeline().days.first?.id == "2027-01-01")
+        view.course = nil
+        view.filter = .undated
+        assert(timeline().shown == 1)
+        view.show(.month)
+        let december = timeline()
+        assert(view.filter == .all && december.shown == 6 && december.cells.count == 31)
+        assert(december.cell(week: 4, weekday: 1)?.entries.map(\.id) == today.entries.map(\.id))
+        assert(december.previous && december.next)
+        view.step(1, from: december.start)
+        let january = timeline()
+        assert(january.shown == 2 && january.previous && !january.next)
+        view.focus = january.cells.first?.date
+        view.show(.week)
+        let week = timeline()
+        assert(Beijing.day(week.start) == "2026-12-28" && Beijing.day(week.end) == "2027-01-03")
+        assert(week.cells.count == 7 && week.total == 8 && week.urgent == 3)
+        assert(week.cell(week: 0, weekday: 1)?.level == today.level)
+        view.focus = week.cells[1].date
+        view.filter = .pending
+        let tuesday = timeline()
+        assert(tuesday.days.count == 1 && tuesday.days.first?.entries.map(\.id) == ["today", "fallback"])
+        assert(tuesday.total == 5 && tuesday.shown == 2 && tuesday.selected?.urgent == 1)
+        assert(tuesday.cells.reduce(0) { $0 + $1.count } == 5)
+        view = SemesterSelection(scale: .month, anchor: Beijing.parseDay("2028-01-31"))
+        view.step(1, from: timeline().start)
+        assert(timeline().cells.count == 29 && Beijing.day(timeline().end) == "2028-02-29")
+        view.anchor = Beijing.parseDay("2027-05-01")
+        assert(timeline().weeks == 6 && timeline().cell(week: 5, weekday: 0)?.date == Beijing.parseDay("2027-05-31"))
+        let empty = SemesterTimeline(index: SemesterIndex([]), startDay: nil, endDay: nil, selection: .init(), now: now)
+        assert(empty.days.isEmpty && empty.nearestDay(to: now) == nil)
+        print("Passed: semester timeline, deadline boundaries, status and date fallbacks, week/month navigation and filters.")
     }
 
     static func checkDeadlinesAndTimetable() {

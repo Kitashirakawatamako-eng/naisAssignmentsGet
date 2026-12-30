@@ -158,8 +158,16 @@ final class AssignmentStore: ObservableObject {
             if snapshot.tasks != oldValue.tasks {
                 invalidateRows()
                 cachedCourses = nil
+                cachedSemester = nil
             }
         }
+    }
+    private var cachedSemester: SemesterIndex?
+    var semesterIndex: SemesterIndex {
+        if let cachedSemester { return cachedSemester }
+        let index = SemesterIndex(snapshot.tasks)
+        cachedSemester = index
+        return index
     }
     @Published private(set) var now = Date() {
         didSet { invalidateRows() }
@@ -190,7 +198,7 @@ final class AssignmentStore: ObservableObject {
     private var publishedWidgetData: Data?
     private var nextMirrorCheck = Date.distantPast
     private var pendingFocus: String?
-    private var pendingWidgetAssignment: String?
+    private var pendingAssignmentID: String?
     private var linkedAssignmentID: String?
     private var attachmentCopyJob: Task<Void, Never>?
     private var attachmentGeneration = 0
@@ -402,7 +410,7 @@ final class AssignmentStore: ObservableObject {
         switch page {
         case .grades: pendingFocus = "grades"
         case .timetable: pendingFocus = "timetable"
-        case .assignments: pendingFocus = nil
+        case .assignments, .planner: pendingFocus = nil
         }
         pulse()
     }
@@ -668,16 +676,16 @@ final class AssignmentStore: ObservableObject {
         if selectedID != next { selectAndReveal(next) }
     }
 
-    func openWidgetAssignment(_ id: String?) {
+    func openAssignment(_ id: String?) {
         page = .assignments
         guard let id, !id.isEmpty else { return }
-        pendingWidgetAssignment = id
-        selectWidgetAssignment()
+        pendingAssignmentID = id
+        selectPendingAssignment()
     }
 
-    private func selectWidgetAssignment() {
-        guard let id = pendingWidgetAssignment, snapshot.tasks.contains(where: { $0.id == id }) else { return }
-        pendingWidgetAssignment = nil
+    private func selectPendingAssignment() {
+        guard let id = pendingAssignmentID, snapshot.tasks.contains(where: { $0.id == id }) else { return }
+        pendingAssignmentID = nil
         linkedAssignmentID = id
         selectAndReveal(id)
     }
@@ -1100,7 +1108,7 @@ final class AssignmentStore: ObservableObject {
             if syncIssue != data.syncError { syncIssue = data.syncError }
             if needsLogin != data.requiresLogin { needsLogin = data.requiresLogin }
             if loading { loading = false }
-            selectWidgetAssignment()
+            selectPendingAssignment()
             keepSelection()
             publishWidgets()
             updateAttachmentLibrary()

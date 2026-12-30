@@ -1,24 +1,62 @@
 import AppKit
 import SwiftUI
 
-struct DeskTabs: View {
-    @Binding var page: DeskPage
+struct DeskHeader<Actions: View>: View {
+    @Environment(\.deskTheme) private var theme
+    @ObservedObject var store: AssignmentStore
+    let icon: String
+    let title: Text
+    let subtitle: Text
+    @ViewBuilder var actions: Actions
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-        LanguageMenu()
-        Picker("App Page", selection: $page) {
+        HStack(spacing: 12) {
+            ThemeMascot(fallback: icon)
+            VStack(alignment: .leading, spacing: 3) {
+                title.font(.system(size: 27, weight: .semibold)).minimumScaleFactor(0.7)
+                subtitle.font(.subheadline).foregroundStyle(.secondary)
+            }
+            .lineLimit(1).layoutPriority(1)
+            Spacer(minLength: 0)
+            // Four page names plus the page actions can be wider than a small English window.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        LanguageMenu()
+                        tabs
+                    }
+                    buttons
+                }.controlSize(.large)
+                VStack(alignment: .trailing, spacing: 6) {
+                    HStack(spacing: 8) {
+                        LanguageMenu(compact: true)
+                        buttons
+                    }
+                    tabs
+                }.controlSize(.regular)
+            }
+        }
+        .padding(.horizontal, 22).padding(.vertical, 15)
+        .background(theme.header)
+        .overlay(alignment: .bottom) { if theme != .classic { Rectangle().fill(theme.accent).frame(height: 2) } }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        actions
+        Button { store.settingsOpen = true } label: { Label("Settings", systemImage: "gearshape") }
+    }
+
+    private var tabs: some View {
+        Picker("App Page", selection: $store.page) {
             ForEach(DeskPage.allCases) { page in Text(LocalizedStringKey(page.rawValue)).tag(page) }
         }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .fixedSize()
-        }
+        .labelsHidden().pickerStyle(.segmented).fixedSize()
     }
 }
 
 struct LanguageMenu: View {
     @AppStorage("interfaceLanguage") private var language = "zh-Hans"
+    var compact = false
 
     var body: some View {
         Menu {
@@ -28,7 +66,8 @@ struct LanguageMenu: View {
             }
         } label: {
             Label {
-                Text(verbatim: language == "en" ? "Language: English" : "语言：简体中文")
+                Text(verbatim: compact ? (language == "en" ? "EN" : "中文")
+                     : (language == "en" ? "Language: English" : "语言：简体中文"))
             } icon: { Image(systemName: "globe") }
         }
         .fixedSize()
@@ -60,14 +99,8 @@ struct TimetableWindow: View {
     var body: some View {
         let days = range.days(relativeTo: store.now)
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                ThemeMascot(fallback: "calendar")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Timetable").font(.system(size: 27, weight: .semibold))
-                    Text(Beijing.dayLabel(store.now)).font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer()
-                DeskTabs(page: $store.page)
+            DeskHeader(store: store, icon: "calendar", title: Text("Timetable"),
+                       subtitle: Text(Beijing.dayLabel(store.now))) {
                 Button { store.floatingTimetable.toggle() } label: {
                     Label(store.floatingTimetable ? "Hide Floating Timetable" : "Show Floating Timetable",
                           systemImage: store.floatingTimetable ? "pin.fill" : "pin")
@@ -78,14 +111,7 @@ struct TimetableWindow: View {
                 }
                 .disabled(store.working == "timetable")
                 .keyboardShortcut("r", modifiers: .command)
-                Button { store.settingsOpen = true } label: { Label("Settings", systemImage: "gearshape") }
             }
-            .controlSize(.large)
-            .padding(.horizontal, 22)
-            .padding(.top, 16)
-            .padding(.bottom, 14)
-            .background(theme.header)
-            .overlay(alignment: .bottom) { if theme != .classic { Rectangle().fill(theme.accent).frame(height: 2) } }
 
             HStack(alignment: .top, spacing: 10) {
                 LessonStatus(caption: "Current Class", lesson: store.currentLesson, now: store.now,
