@@ -38,6 +38,7 @@ struct HomeworkApp: App {
     @AppStorage("appearanceTheme") private var theme: DeskTheme = .otter
     @AppStorage("showTimetableInMenuBar") private var showTimetableInMenuBar = false
     @State private var widgetEditor: EditableWidgetSlot?
+    @State private var planning = SemesterSelection()
     @StateObject private var store: AssignmentStore
     @StateObject private var assistant: HomeworkAssistant
     @Environment(\.openWindow) private var openWindow
@@ -60,6 +61,7 @@ struct HomeworkApp: App {
                 case .assignments: AssignmentWindow(store: store)
                 case .timetable: TimetableWindow(store: store)
                 case .grades: GPAWindow(store: store)
+                case .planner: SemesterPlannerWindow(store: store, selection: $planning)
                 }
             }
             .sheet(item: $widgetEditor) { slot in
@@ -72,11 +74,13 @@ struct HomeworkApp: App {
             }
             .sheet(isPresented: $store.settingsOpen) {
                 AssignmentSettings(store: store, assistant: assistant)
-                    .modifier(AppearanceSurface())
                     .environment(\.locale, Locale(identifier: interfaceLanguage))
             }
             .modifier(AppearanceSurface())
             .onChange(of: theme) { _, _ in store.publishWidgets() }
+            .onChange(of: store.snapshot.gradeBook?.semesterId) { old, new in
+                if old != nil && old != new { planning = SemesterSelection() }
+            }
             .environment(\.locale, Locale(identifier: interfaceLanguage))
             .onAppear(perform: connect)
             .onOpenURL { url in
@@ -90,7 +94,7 @@ struct HomeworkApp: App {
                     store.page = .timetable
                 } else if url.host == "assignments" {
                     let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value
-                    store.openWidgetAssignment(id)
+                    store.openAssignment(id)
                 } else {
                     return
                 }
@@ -112,6 +116,7 @@ struct HomeworkApp: App {
                 Button("Assignments") { store.page = .assignments }.keyboardShortcut("1")
                 Button("Timetable") { store.page = .timetable }.keyboardShortcut("2")
                 Button("Grades") { store.page = .grades }.keyboardShortcut("3")
+                Button("Planner") { store.page = .planner }.keyboardShortcut("4")
                 Toggle("Floating Timetable", isOn: $store.floatingTimetable)
             }
         }

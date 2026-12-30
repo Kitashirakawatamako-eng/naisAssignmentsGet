@@ -1,6 +1,7 @@
 """Upload staged files and submit a task the same way the student site does."""
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import school_tasks as school
@@ -20,15 +21,15 @@ class SubmitError(school.SyncError):
     pass
 
 
-def check(task_id, files, remark=""):
+def check(task_id, files, remark="", *, retained=0):
     if task_id is None or not str(task_id).strip():
         raise SubmitError("缺少任务编号，无法提交。")
     # Match the student site's textarea maxlength (UTF-16 code units).
     if not isinstance(remark, str) or len(remark.encode("utf-16-le")) > MAX_ANSWER * 2:
         raise SubmitError("校宝的文字回答不能超过 1000 字。")
-    if not files and not remark.strip():
+    if not files and not retained and not remark.strip():
         raise SubmitError("请填写文字回答或添加附件。")
-    if len(files) > MAX_FILES:
+    if len(files) + retained > MAX_FILES:
         raise SubmitError("学校最多接受 10 个附件。")
     for path in files:
         path = Path(path)
@@ -67,44 +68,108 @@ def prepare(files, folder):
     return prepared
 
 
-def ensure_ungraded(client, task_id, overwrite):
-    detail = client.get("/api/LearningTask/GetDetail", learningTaskId=task_id)
-    if not isinstance(detail, dict):
-        raise SubmitError("无法核对作业评分状态，请刷新后重试。")
-    if published_grade({}, detail) or str(detail.get("learningTaskState")) == "4":
-        raise SubmitError("这项作业已评分，无法再次提交。")
-    if detail.get("learningTaskState") is None and detail.get("isSynchroToMobiled") is None:
-        raise SubmitError("无法核对作业评分状态，请刷新后重试。")
-    stamp = detail.get("stuCommitTime")
-    already_sent = str(detail.get("learningTaskState")) in ("3", "5") or (
-        isinstance(stamp, str) and stamp.strip() and not stamp.startswith("0001-"))
-    if already_sent and not overwrite:
-        raise SubmitError("校宝已有提交记录。请先同步，核对原回答和附件后再确认覆盖。")
+class SaveUnconfirmed(SubmitError):
+    """Transport failure after sending Save. Do not retry as part of login recovery."""
 
 
-def submit(client, task_id, files, remark="", *, overwrite=False):
-    """Upload every file, then call Save with the same payload the web page sends."""
+class SubmissionChanged(SubmitError):
+    def __init__(self, record):
+        super().__init__("校宝的提交记录已变化，已停止覆盖。请核对最新附件和文字后再提交。")
+        self.receipt = record.receipt()
+
+
+class SubmissionRecord:
+    """Only GetDetail can supply reusable document references. Never fetch their contents."""
+    def __init__(self, task_id, detail, checked_at=None):
+        invalid = "校宝的提交记录不完整，已停止覆盖。请刷新提交记录后重试。"
+        if not isinstance(detail, dict) or str(detail.get("id", task_id)) != str(task_id):
+            raise SubmitError(invalid)
+        state = str(detail.get("learningTaskState"))
+        self.graded = state == "4" or bool(published_grade({}, detail))
+        if str(detail.get("mode", 0)) == "1" or str(detail.get("sourceType")) == "2" or str(detail.get("finishState")) == "6":
+            raise SubmitError("这项任务不支持在校宝提交文字或附件。")
+        if not self.graded and state not in ("2", "3", "5"):
+            raise SubmitError("无法核对作业评分状态，请刷新后重试。")
+        stamp = detail.get("stuCommitTime") or ""
+        raw = detail.get("learningTaskStudentDocuments", [])
+        self.answer = detail.get("remark", "")
+        if not isinstance(stamp, str) or not isinstance(raw, list) or not isinstance(self.answer, str):
+            raise SubmitError(invalid)
+        self.submitted = bool(state in ("3", "5") or raw or self.answer.strip()
+                              or (stamp.strip() and not stamp.startswith("0001-")))
+        if self.submitted and ("learningTaskStudentDocuments" not in detail or "remark" not in detail
+                               or not (raw or self.answer.strip())):
+            raise SubmitError(invalid)
+        self.documents = {}
+        for doc in raw:
+            if not isinstance(doc, dict):
+                raise SubmitError(invalid)
+            key = str(doc.get("id", ""))
+            if (not key.isdecimal() or not key.strip("0") or key in self.documents
+                    or not all(isinstance(doc.get(k), str) and doc[k].strip() for k in ("name", "url", "type"))
+                    or type(doc.get("size")) is not int or doc["size"] < 0
+                    or not isinstance(doc.get("pdfUrl") or "", str)):
+                raise SubmitError(invalid)
+            self.documents[key] = {k: doc[k] for k in ("id", "name", "url", "type", "size", "pdfUrl") if k in doc}
+        self.revision = school.fingerprint([str(task_id), state, stamp, self.answer, list(self.documents.values())])
+        self.checked_at = time.time() if checked_at is None else checked_at
+
+    def receipt(self):
+        return {"submitted": self.submitted, "graded": self.graded, "revision": self.revision,
+                "checked_at": self.checked_at, "answer": self.answer,
+                "files": [{"id": key, "name": doc["name"], "size": doc["size"]}
+                          for key, doc in self.documents.items()]}
+
+    @classmethod
+    def fetch(cls, client, task_id):
+        return cls(task_id, client.get("/api/LearningTask/GetDetail", learningTaskId=task_id))
+
+    def retained(self, revision, keep_ids):
+        if self.graded:
+            raise SubmitError("这项作业已评分，无法再次提交。")
+        if self.submitted != (revision is not None) or (self.submitted and revision != self.revision):
+            raise SubmissionChanged(self)
+        if not self.submitted and keep_ids is None:
+            return []
+        if (not isinstance(keep_ids, list) or not all(isinstance(key, str) for key in keep_ids)
+                or len(set(keep_ids)) != len(keep_ids) or not set(keep_ids) <= self.documents.keys()):
+            raise SubmitError("保留的校宝附件与提交记录不符，请刷新后重新选择。")
+        return [doc for key, doc in self.documents.items() if key in keep_ids]
+
+
+def submit(client, task_id, files, remark="", *, revision=None, keep_ids=None):
+    """Check a reviewed version, upload only new files, then recheck before the single Save."""
     files = [Path(path) for path in files]
-    check(task_id, files, remark)
-    documents = []
+    check(task_id, files, remark, retained=len(keep_ids) if isinstance(keep_ids, list) else 0)
+    record = SubmissionRecord.fetch(client, task_id)
+    retained = record.retained(revision, keep_ids)
+    if record.submitted and not files and len(retained) == len(record.documents) and remark == record.answer:
+        raise SubmitError("文字和附件均未修改，无需重新提交。")
+    added = []
     if files:
         with tempfile.TemporaryDirectory(prefix="sp-submit-") as folder:
-            files = prepare(files, folder)
-            ensure_ungraded(client, task_id, overwrite)
-            for path in files:
+            for path in prepare(files, folder):
                 uploaded = client.upload("/api/LearningTask/UploadDocument", path)
-                if not isinstance(uploaded, dict) or not str(uploaded.get("url") or "").strip():
+                if not isinstance(uploaded, dict) or not isinstance(uploaded.get("url"), str) or not uploaded["url"].strip():
                     raise SubmitError(f"校宝未返回 {path.name} 的附件地址，本次没有提交。")
-                documents.append({
-                    "id": 0,
-                    "type": path.suffix.lower(),
-                    "size": path.stat().st_size,
-                    "name": path.name,
-                    "url": uploaded["url"],
-                    "pdfUrl": uploaded.get("pdfUrl") or "",
+                added.append({
+                    "id": 0, "type": path.suffix.lower(), "size": path.stat().st_size,
+                    "name": path.name, "url": uploaded["url"], "pdfUrl": uploaded.get("pdfUrl") or "",
                 })
+        # Grading and phone submissions can both race a long upload.
+        retained = SubmissionRecord.fetch(client, task_id).retained(revision, keep_ids)
     payload = {"learningTaskId": task_id, "remark": remark,
-               "learningTaskStudentDocuments": documents}
-    # A teacher can publish a grade while a large attachment is uploading.
-    ensure_ungraded(client, task_id, overwrite)
-    return school.unwrap(client._json_request("/api/LearningTask/Save", {}, body=payload))
+               "learningTaskStudentDocuments": retained + added}
+    try:
+        response = client._json_request("/api/LearningTask/Save", {}, body=payload)
+    except (school.SyncError, OSError) as exc:
+        raise SaveUnconfirmed("未收到校宝保存结果，请先刷新提交记录，避免重复提交。") from exc
+    if not isinstance(response, dict) or "state" not in response:
+        raise SaveUnconfirmed("无法确认校宝保存结果，请先刷新提交记录，避免重复提交。")
+    try:
+        result = school.unwrap(response)
+    except school.LoginRequired as exc:
+        raise SaveUnconfirmed("登录已失效，请重新登录并核对提交记录。") from exc
+    if result is False:
+        raise SubmitError("校宝未接受这次提交，请刷新提交记录后核对。")
+    return result

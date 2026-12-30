@@ -1,6 +1,6 @@
 import SwiftUI
 
-private let schoolURL = URL(string: "https://naisstu.schoolis.cn/Home#!/task/list/")!
+let schoolURL = URL(string: "https://naisstu.schoolis.cn/Home#!/task/list/")!
 
 struct AssignmentWindow: View {
     @Environment(\.deskTheme) private var theme
@@ -75,28 +75,15 @@ struct AssignmentWindow: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            ThemeMascot(fallback: "checklist")
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Assignment Overview").font(.system(size: 27, weight: .semibold))
-                Text(Beijing.dayLabel(store.now)).font(.subheadline).foregroundStyle(.secondary)
-            }
-            Spacer()
-            DeskTabs(page: $store.page)
+        DeskHeader(store: store, icon: "checklist", title: Text("Assignment Overview"),
+                   subtitle: Text(Beijing.dayLabel(store.now))) {
             Button("AI Assistant") { store.assistant.present(store.selectedID) }
             Button { store.sync() } label: {
                 Label(store.working == "sync" ? LocalizedStringKey("Syncing…") : "Sync Now", systemImage: "arrow.clockwise")
             }
             .disabled(store.working != nil)
             .keyboardShortcut("r", modifiers: .command)
-            Button { store.settingsOpen = true } label: { Label("Settings", systemImage: "gearshape") }
         }
-        .controlSize(.large)
-        .padding(.horizontal, 22)
-        .padding(.top, 16)
-        .padding(.bottom, 14)
-        .background(theme.header)
-        .overlay(alignment: .bottom) { if theme != .classic { Rectangle().fill(theme.accent).frame(height: 2) } }
     }
 
     private var controls: some View {
@@ -263,7 +250,7 @@ struct AssignmentWindow: View {
     }
 }
 
-private struct CompletionActions: View {
+struct CompletionActions: View {
     let task: Assignment
     @ObservedObject var store: AssignmentStore
     var body: some View {
@@ -279,7 +266,7 @@ private struct CompletionActions: View {
     }
 }
 
-private struct PinMenu: View {
+struct PinMenu: View {
     let task: Assignment
     @ObservedObject var store: AssignmentStore
 
@@ -575,8 +562,13 @@ private struct TaskDetail: View {
                 }
                 if !task.isGraded {
                     SubmissionSection(task: task, store: store).id(task.id)
-                } else if !store.submissionFiles(task.id).isEmpty {
-                    Button("Reveal Folder") { store.revealSubmissionFolder(task.id) }
+                } else {
+                    if let receipt = store.receipt(for: task.id), receipt.submitted {
+                        SubmittedWork(receipt: receipt)
+                    }
+                    if !store.submissionFiles(task.id).isEmpty {
+                        Button("Reveal Folder") { store.revealSubmissionFolder(task.id) }
+                    }
                 }
                 Divider()
                 Button { store.open(schoolURL) } label: {
@@ -605,126 +597,6 @@ private struct TaskDetail: View {
             .foregroundStyle(overdue ? Color.red : Color.primary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct SubmissionSection: View {
-    @Environment(\.deskTheme) private var theme
-    let task: Assignment
-    @ObservedObject var store: AssignmentStore
-    @State private var answer: String
-    @State private var confirmation: SchoolSubmission?
-
-    init(task: Assignment, store: AssignmentStore) {
-        self.task = task
-        self.store = store
-        _answer = State(initialValue: store.submissionAnswer(for: task.id))
-    }
-
-    var body: some View {
-        let working = store.isInProgress(task.id)
-        let files = store.submissionFiles(task.id)
-        let submission = SchoolSubmission(task: task, files: files, text: answer)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Submission").font(.headline)
-                Spacer()
-                Toggle("Writing this now", isOn: Binding(get: { working }, set: { store.setInProgress($0 ? task.id : nil) }))
-                    .toggleStyle(.switch)
-            }
-            HStack {
-                Label("My answer · Schoolis", systemImage: "text.alignleft").font(.callout.weight(.medium))
-                Spacer()
-                Text(verbatim: "\(submission.count) / \(SchoolSubmission.limit)")
-                    .monospacedDigit().foregroundStyle(submission.count > SchoolSubmission.limit ? Color.red : .secondary)
-            }.font(.caption)
-            TextEditor(text: Binding(get: { answer }, set: {
-                answer = $0
-                store.stageAnswer($0, for: task.id)
-            }))
-            .font(.body).scrollContentBackground(.hidden)
-            .frame(minHeight: 74, idealHeight: 86, maxHeight: 136).padding(6)
-            .background(theme.background, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.secondary.opacity(0.22)))
-            .accessibilityLabel("My answer · Schoolis").disabled(store.submitting)
-            if submission.count > SchoolSubmission.limit {
-                Text("Shorten your answer to 1,000 characters. Nothing was cut.")
-                    .font(.caption).foregroundStyle(.red)
-            } else {
-                Text("Submit text, files, or both. Text stays in this app until you quit.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Divider()
-            HStack(spacing: 8) {
-                Toggle("Auto-collect AirDrops", isOn: $store.watchDownloads)
-                    .toggleStyle(.switch).controlSize(.mini)
-                    .font(.caption)
-                Text(store.downloadsFolder.path)
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            }
-            if let notice = store.dropNotice, store.dropNoticeTask == task.id {
-                Text(LocalizedStringKey(notice)).font(.caption).foregroundStyle(theme.primary)
-            }
-            if files.count > 10 {
-                Text("Schoolis accepts at most 10 files. Remove extra files to submit.")
-                    .font(.caption).foregroundStyle(.red)
-            }
-            if files.isEmpty {
-                Text("No files yet. Drop them here or use Add Files.").font(.caption).foregroundStyle(.secondary)
-            } else {
-                ForEach(files, id: \.self) { url in
-                    HStack(spacing: 7) {
-                        Image(systemName: "doc").foregroundStyle(.secondary)
-                        Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Text(ByteCountFormatter.string(fromByteCount: Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0), countStyle: .file))
-                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        Button { store.removeSubmissionFile(url, from: task.id) } label: {
-                            Image(systemName: "xmark.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(store.submitting)
-                        .help("Remove from this assignment")
-                    }
-                }
-            }
-            HStack(spacing: 10) {
-                Button("Add Files…") { store.chooseSubmissionFiles(for: task.id) }
-                Button("Reveal Folder") { store.revealSubmissionFolder(task.id) }.disabled(files.isEmpty)
-                Spacer()
-                if store.submitting {
-                    ProgressView().controlSize(.small)
-                }
-                Button(task.submissionBucket == "submitted" ? "Resubmit (Overwrite)" : "Submit to School") { confirmation = submission }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!submission.valid || store.submitting)
-            }
-            if let notice = store.submitNotices[task.id] {
-                Text(LocalizedStringKey(notice.text)).font(.caption)
-                    .foregroundStyle(notice.ok ? theme.primary : .orange)
-            }
-            Button("Open School Submission Page") { store.open(schoolURL) }.buttonStyle(.link)
-        }
-        .padding(12)
-        .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            store.dropFiles(providers, for: task.id)
-            return true
-        }
-        .alert(submission.overwrite ? "Overwrite this submission?" : "Submit this assignment?",
-               isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
-               presenting: confirmation) { pending in
-            Button("Cancel", role: .cancel) {}
-            Button(pending.overwrite ? "Overwrite" : "Submit", role: pending.overwrite ? .destructive : nil) {
-                store.submitToSchool(pending)
-            }
-        } message: { pending in
-            Text("\(pending.hasText ? pending.count : 0) characters · \(pending.files.count) files") +
-                Text(verbatim: "\n") +
-                (pending.overwrite
-                    ? Text("This replaces the entire previous answer and all its files, including anything left out here.")
-                    : Text("This sends your answer to the school immediately. You cannot undo it in the app."))
-        }
     }
 }
 
@@ -767,7 +639,7 @@ private struct AttachmentRow: View {
 }
 
 struct AssignmentSettings: View {
-    @Environment(\.deskTheme) private var theme
+    @AppStorage("appearanceTheme") private var theme: DeskTheme = .otter
     @ObservedObject var store: AssignmentStore
     @ObservedObject var assistant: HomeworkAssistant
     @Environment(\.dismiss) private var dismiss
@@ -776,19 +648,35 @@ struct AssignmentSettings: View {
     @State private var password = ""
 
     var body: some View {
-        ScrollView {
-        VStack(alignment: .leading, spacing: 17) {
-            HStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                Image(systemName: "gearshape.fill").foregroundStyle(theme.primary).font(.title3)
                 Text("Settings").font(.title2.weight(.semibold))
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .buttonStyle(.borderedProminent)
                     .disabled(store.working == "configure")
             }
+            .padding(.horizontal, 23).padding(.vertical, 14)
+            .background(theme.surface)
+            .overlay(alignment: .bottom) { Rectangle().fill(theme.accent).frame(height: 2) }
+            ScrollView { settingsContent }
+                .scrollContentBackground(.hidden)
+                .background(theme.background)
+        }
+        .frame(width: 520, height: 680)
+        .sheet(isPresented: $store.schoolLoginOpen) { SchoolLoginSheet(store: store) }
+        .onChange(of: store.snapshot.autoLogin) { _, enabled in if enabled { editLogin = false } }
+        .modifier(ThemeSurface(theme: theme))
+    }
+
+    private var settingsContent: some View {
+        VStack(alignment: .leading, spacing: 17) {
             AccountSettingsView(store: store)
             Divider()
             LanguageSettings()
             Divider()
-            AppearanceSettings()
+            AppearanceSettings(theme: $theme)
             Divider()
             DesktopWidgetSettings(store: store)
             Divider()
@@ -870,10 +758,6 @@ struct AssignmentSettings: View {
             HomeworkAISettings(assistant: assistant)
         }
         .padding(23)
-        }
-        .frame(width: 520, height: 680)
-        .sheet(isPresented: $store.schoolLoginOpen) { SchoolLoginSheet(store: store) }
-        .onChange(of: store.snapshot.autoLogin) { _, enabled in if enabled { editLogin = false } }
     }
 }
 

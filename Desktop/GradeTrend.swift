@@ -47,39 +47,66 @@ struct GradeTrend: View {
         }
         let group = counts[category] != nil ? category : groups.first ?? ""
         let series = (counts[group] ?? []).sorted { $0.day < $1.day }
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Category score history", systemImage: "chart.xyaxis.line").font(.headline)
+                Text("Category score history").gradeHeading()
                 Spacer()
                 Picker("History source", selection: Binding(get: { published }, set: { choosePublished = $0; selection = nil })) {
                     Text("Task scores").tag(false)
                     Text("School category average").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
-            if !groups.isEmpty {
-                Picker("Category", selection: Binding(get: { group }, set: { category = $0; selection = nil })) {
-                    ForEach(groups, id: \.self) { Text($0).tag($0) }
-                }.fixedSize()
-            }
             if let last = series.last {
                 let point = selection.flatMap { date in series.min { abs($0.day.timeIntervalSince(date)) < abs($1.day.timeIntervalSince(date)) } } ?? last
-                Text(verbatim: "\(Beijing.day(point.day))   \(point.value.formatted(.number.precision(.fractionLength(0...2))))%")
-                    .font(.callout.monospacedDigit())
+                let domain = gradeAxis(series.map(\.value), step: 5)
+                HStack(spacing: 12) {
+                    Picker("Category", selection: Binding(get: { group }, set: { category = $0; selection = nil })) {
+                        ForEach(groups, id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().frame(maxWidth: 240, alignment: .leading)
+                    Spacer()
+                    Text(Beijing.day(point.day)).gradeCaption()
+                    GradeNumber(text: rateText(point.value), size: 20).foregroundStyle(theme.primary)
+                }
                 let tickCount = min(5, series.count)
                 let dates = (0..<tickCount).map { n in series[n * (series.count - 1) / max(1, tickCount - 1)].day }
                 Chart(series) { sample in
                     LineMark(x: .value("Date", sample.day), y: .value("Score", sample.value))
-                        .foregroundStyle(theme.primary).symbol(.circle)
-                    if selection != nil && sample.day == point.day {
-                        RuleMark(x: .value("Date", sample.day)).foregroundStyle(.secondary.opacity(0.5))
+                        .lineStyle(.init(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                        .foregroundStyle(theme.primary)
+                    if sample.day == point.day {
+                        if selection != nil {
+                            RuleMark(x: .value("Date", sample.day))
+                                .lineStyle(.init(lineWidth: 1, dash: [4, 3])).foregroundStyle(.secondary)
+                        }
+                        PointMark(x: .value("Date", sample.day), y: .value("Score", sample.value))
+                            .foregroundStyle(theme.primary).symbolSize(62)
+                    } else if series.count < 32 {
+                        PointMark(x: .value("Date", sample.day), y: .value("Score", sample.value))
+                            .foregroundStyle(theme.primary.opacity(0.75)).symbolSize(20)
                     }
                 }
                 .chartXSelection(value: $selection)
-                .chartXAxis { AxisMarks(values: dates) { AxisGridLine(); AxisValueLabel(format: .dateTime.month().day()) } }
-                .chartXScale(range: .plotDimension(padding: 20))
+                .chartXAxis {
+                    AxisMarks(values: dates) { mark in
+                        if let date = mark.as(Date.self) {
+                            AxisValueLabel(centered: false, anchor: .top) {
+                                Text(verbatim: String(Beijing.day(date).suffix(5)))
+                            }
+                        }
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { mark in
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6, dash: [3, 3]))
+                        if let value = mark.as(Double.self) {
+                            AxisValueLabel { Text(rateText(value)) }
+                        }
+                    }
+                }
+                .chartXScale(range: .plotDimension(padding: 26))
                 .environment(\.timeZone, Beijing.calendar.timeZone)
-                .chartYScale(domain: min(0, series.map(\.value).min() ?? 0)...max(100, series.map(\.value).max() ?? 100))
-                .frame(height: 155)
+                .chartYScale(domain: domain)
+                .frame(height: 145)
             } else {
                 Text(published ? "Sync semester grades to record category averages." : "No dated numeric scores for this course.")
                     .foregroundStyle(.secondary)

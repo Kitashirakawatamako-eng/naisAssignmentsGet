@@ -49,6 +49,9 @@ struct QuickPlanTable: View {
             } else {
                 let plan = RemainingPlan(courses: models, target: goal.targetValue ?? current,
                                          prior: prior, protect: goal.protectTiers == true)
+                GradeForecast(current: current, forecast: goal.targetValue == nil ? nil : plan?.projection,
+                              target: goal.targetValue, limit: plan?.reachable, solving: true)
+                Divider()
                 targetControls(current: current, limit: plan?.reachable)
                 if goal.targetValue == nil {
                     Text("Enter a valid target GPA.").foregroundStyle(.orange)
@@ -90,7 +93,7 @@ struct QuickPlanTable: View {
             Spacer()
             if goal.protectTiers == true {
                 Button("Keeping current points") { goal.protectTiers = false }
-                    .buttonStyle(.link).help("Turn off protection for current grades")
+                    .buttonStyle(.borderless).foregroundStyle(theme.primary).help("Turn off protection for current grades")
             }
         }.fixedSize(horizontal: false, vertical: true)
     }
@@ -101,14 +104,12 @@ struct QuickPlanTable: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 if possible {
-                    Text("Follow this plan for a GPA of \(planGPA(plan.projection))")
-                        .font(.title2.weight(.semibold)).foregroundStyle(theme.primary)
+                    Text(zh ? "各科所需成绩" : "Required scores").gradeHeading()
                 } else {
-                    Text("The target of \(planGPA(target)) is out of reach. The current best is \(planGPA(plan.reachable)).")
-                        .font(.title2.weight(.semibold))
+                    Text(zh ? "剩余项目全满分也无法达标" : "Full marks still fall short").gradeHeading().foregroundStyle(.orange)
                 }
                 Button(possible ? "How is this calculated?" : "Why?") { explaining = true }
-                    .buttonStyle(.link).popover(isPresented: $explaining, arrowEdge: .bottom) {
+                    .buttonStyle(.borderless).foregroundStyle(theme.primary).popover(isPresented: $explaining, arrowEdge: .bottom) {
                         explanation(plan, current: current).environment(\.locale, locale)
                     }
                 Spacer()
@@ -116,7 +117,7 @@ struct QuickPlanTable: View {
                     goal.options.goal = .custom
                     trial = GradeTrial(plan: plan)
                     mode = .quick
-                }.help("Start with the exact percentages, then change individual scores.")
+                }.buttonStyle(GradeActionStyle()).help("Start with the exact percentages, then change individual scores.")
             }
             if !plan.blocked.isEmpty {
                 Text((zh ? "以下课程无法保档或达到总评底线  " : "Unreachable course floors or tiers  ") +
@@ -127,7 +128,7 @@ struct QuickPlanTable: View {
             } else if !improved.isEmpty && improved.count <= 3 {
                 Text("Raise your points in \(improved.map { $0.model.course.name }.joined(separator: "、")). Use the scores below for your other courses too.")
             } else {
-                Text("This is one combination of scores. You can trade stronger scores in one course for lower scores in another.")
+                Text(zh ? "点课程看每项分数，或带入快速试算调整配分。" : "Expand a course to inspect the marks or try another mix in Quick forecast.").foregroundStyle(.secondary)
             }
         }.foregroundStyle(.primary)
     }
@@ -173,7 +174,7 @@ struct QuickPlanTable: View {
                 Text(zh ? "只计算平时项目。点课程可查看每项需要的分数。" :
                      "Coursework only. Select a course to see each required mark.")
             }
-            if count > 0 { Text("Assuming one credit for \(count) courses. Change credits under More options.") }
+            if count > 0 { Text(zh ? "\(count) 门课暂按 1 学分计算，可在「课程学分」修改。" : "\(count) courses use 1 credit by default. Adjust in Course Credits.") }
             if excluded > 0 { Text("\(excluded) unmatched tasks are excluded.").foregroundStyle(.orange) }
             if !goal.lockedCourses.isEmpty { Text(zh ? "已锁定的课程沿用当前成绩。" : "Locked courses keep their current grade.") }
             let pinned = models.reduce(0) { $0 + $1.inputs.count - $1.trialInputs.count }
@@ -201,13 +202,13 @@ struct QuickPlanTable: View {
             if $0.rate != $1.rate { return $0.rate > $1.rate }
             return $0.id < $1.id
         }
-        return Grid(alignment: .trailing, horizontalSpacing: 24, verticalSpacing: 7) {
+        return Grid(alignment: .trailing, horizontalSpacing: 24, verticalSpacing: 10) {
             GridRow {
                 Text("Course · click for task scores").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Ungraded tasks")
                 if goal.options.includeFinals { Text("Final goal · rounded up") }
                 Text("Course points")
-            }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
+            }.gradeCaption()
             ForEach(sorted) { row in
                 Divider().gridCellUnsizedAxes(.horizontal)
                 let m = row.model
@@ -220,14 +221,14 @@ struct QuickPlanTable: View {
                         HStack(spacing: 8) {
                             Image(systemName: "chevron.right").font(.caption.weight(.semibold))
                                 .rotationEffect(.degrees(opened ? 90 : 0)).frame(width: 10).foregroundStyle(.secondary)
-                            Text(verbatim: m.course.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                            Text(verbatim: m.course.name).font(.system(size: 14, weight: .medium)).lineLimit(2)
                             if m.locked { Image(systemName: "lock.fill") }
                             if !m.unmatched.isEmpty { Image(systemName: "info.circle").foregroundStyle(.orange) }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).help(m.course.name)
+                    }.buttonStyle(.plain).gradeHover().help(m.course.name)
                     tasks(row)
                     if goal.options.includeFinals { exam(row) }
-                    pointsChange(m, projected: row.points, tint: theme.primary)
+                    pointsChange(m, projected: row.points, tint: theme.primary).frame(width: 108, alignment: .trailing)
                 }
                 if opened {
                     RemainingDetail(row: row, settings: settings(row.id), locked: Binding(get: {
@@ -266,8 +267,7 @@ struct QuickPlanTable: View {
     @ViewBuilder private func exam(_ row: RemainingPlan.Row) -> some View {
         if !row.model.trialExams.isEmpty {
             HStack(spacing: 10) {
-                ProgressView(value: row.rate, total: 100).tint(theme.primary).frame(width: 84)
-                    .accessibilityHidden(true)
+                GradeBar(fraction: row.rate / 100).frame(width: 84)
                 Text(verbatim: "\(scoreText(row.examGoal)) / \(scoreText(row.examMaximum))")
                     .font(.system(size: 16, weight: .semibold, design: .rounded)).foregroundStyle(theme.primary)
                     .frame(minWidth: 80, alignment: .trailing)
@@ -277,10 +277,13 @@ struct QuickPlanTable: View {
 }
 
 func pointsChange(_ model: RemainingCourse, projected: Double?, tint: Color) -> some View {
-    let before = model.course.points ?? 0
-    let after = projected ?? before
-    return Text(verbatim: projected == nil ? "—" : "\(scoreText(before)) → \(scoreText(after))")
-        .foregroundStyle(before == after ? Color.secondary : before < after ? tint : Color.orange)
+    let before = model.course.points
+    let changed = before != nil && projected != nil && before != projected
+    let result = projected.map { scoreText($0) } ?? "—"
+    let text = changed ? (before.map { scoreText($0) } ?? "") + " → " + result : result
+    return Text(verbatim: text)
+        .fontWeight(changed ? .semibold : .regular)
+        .foregroundStyle(!changed ? Color.primary : (before ?? 0) < (projected ?? 0) ? tint : Color.orange)
         .monospacedDigit()
 }
 
@@ -393,7 +396,6 @@ private struct RemainingDetail: View {
             ForEach(model.unmatched) { item in
                 Text("Excluded · \(item.title)").foregroundStyle(.orange)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14).background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+        }.gradeInset()
     }
 }

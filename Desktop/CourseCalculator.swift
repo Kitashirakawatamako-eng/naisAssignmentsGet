@@ -24,7 +24,6 @@ struct CourseCalculator: View {
     @State private var expected = ""
     @State private var showDetails = false
     @Environment(\.locale) private var locale
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var zh: Bool { locale.identifier.hasPrefix("zh") }
 
     private var tiers: [Double] {
@@ -90,11 +89,17 @@ struct CourseCalculator: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(name).font(.title2.bold())
-                Spacer()
-                if let current { Text((zh ? "当前总评 " : "Grade ") + rateText(current)) }
-                if let points = entry?.points { Text((zh ? "绩点 " : "Points ") + scoreText(points)).fontWeight(.semibold) }
+            HStack(alignment: .firstTextBaseline, spacing: 18) {
+                Text(name).font(.system(size: 21, weight: .semibold))
+                Spacer(minLength: 0)
+                if let current {
+                    Text(zh ? "当前总评" : "Grade").gradeCaption()
+                    GradeNumber(text: rateText(current), size: 21)
+                }
+                if let points = entry?.points {
+                    Text(zh ? "绩点" : "Points").gradeCaption()
+                    GradeNumber(text: planGPA(points), size: 21)
+                }
             }
             Divider()
             aimRow
@@ -130,6 +135,7 @@ struct CourseCalculator: View {
                         }
                     }
                     if !model.inputs.isEmpty || !model.groups.isEmpty {
+                        Divider()
                         DisclosureGroup(zh ? "调整其他预估、固定分数和考试权重" : "Edit estimates, pinned marks and exam weights", isExpanded: $showDetails) {
                             CourseScoreEditor(model: model, row: nil, goal: $goal, reset: {
                                 goal.setSettings(.init(), for: model.id)
@@ -139,8 +145,7 @@ struct CourseCalculator: View {
                 }
             }
         }.textFieldStyle(.roundedBorder).monospacedDigit()
-            .padding(20).frame(maxWidth: .infinity, alignment: .leading)
-            .background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var aimRow: some View {
@@ -236,7 +241,7 @@ struct CourseCalculator: View {
                     for (id, score) in answer.scores { draft.setScore(String(score), id: id, pin: false) }
                     goal.setSettings(draft, for: model.id)
                     showOverview()
-                }
+                }.buttonStyle(GradeActionStyle())
             }
             let estimated = model.groups.filter { $0.estimated && $0.items.contains { !model.settings.omitted.contains($0.id) } }
             if !estimated.isEmpty {
@@ -252,32 +257,44 @@ struct CourseCalculator: View {
     }
 
     private func result(_ answer: CourseRequirement, label: String, rate: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.headline).lineLimit(2)
-            if let needed = answer.needed {
-                let score = rate ? rateText(needed) : scoreText(needed) + " / " + scoreText(answer.maximum)
-                Text((zh ? "至少拿 " : "At least ") + score)
-                    .font(.system(size: 30, weight: .semibold, design: .rounded)).foregroundStyle(theme.primary)
-                    .contentTransition(reduceMotion ? .identity : .numericText())
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: needed)
-                if !rate && needed != ceil(needed) && ceil(needed) <= answer.maximum {
-                    Text(zh ? "如果只给整数分，至少拿 \(scoreText(ceil(needed))) 分。" : "For whole marks, aim for \(scoreText(ceil(needed))).")
+        let points = entry?.replacingPercent(answer.result)?.points
+        return VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            Text(label).gradeHeading().lineLimit(2)
+            HStack(alignment: .center, spacing: 24) {
+                VStack(alignment: .leading, spacing: 5) {
+                    if let needed = answer.needed {
+                        Text(zh ? "至少需要" : "Minimum score").gradeCaption()
+                        GradeNumber(text: rate ? rateText(needed) : scoreText(needed) + " / " + scoreText(answer.maximum), size: 36)
+                            .foregroundStyle(theme.primary)
+                    } else {
+                        Text(zh ? "满分仍不足" : "Full marks fall short").font(.title2.weight(.semibold)).foregroundStyle(.orange)
+                    }
                 }
-            } else {
-                Text(zh ? "拿满分也不够" : "Full marks fall short").font(.title2.bold()).foregroundStyle(.orange)
-            }
-            HStack(spacing: 14) {
-                Text((answer.needed == nil ? (zh ? "最高总评 " : "Best grade ") : (zh ? "预计总评 " : "Course grade ")) + rateText(answer.result))
-                if let points = entry?.replacingPercent(answer.result)?.points {
-                    Text((zh ? "课程绩点 " : "Points ") + planGPA(points))
-                    if let scale = entry?.scale, let bonus = entry?.bonus, let minimum = scale.minimumPercent(for: points - bonus),
-                       minimum > answer.result + 1e-9 {
-                        Text(zh ? "校宝按一位小数换算" : "Rounded to one decimal").foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(answer.needed == nil ? (zh ? "最高总评" : "Best grade") : (zh ? "预计总评" : "Course grade")).gradeCaption()
+                    GradeNumber(text: rateText(answer.result))
+                }
+                if let points {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(zh ? "课程绩点" : "Course points").gradeCaption()
+                        GradeNumber(text: planGPA(points))
                     }
                 }
             }
-        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background((answer.needed == nil ? Color.orange : theme.primary).opacity(0.085), in: RoundedRectangle(cornerRadius: 10))
+            if let needed = answer.needed, answer.maximum > 0 {
+                GradeBar(fraction: needed / (rate ? 100 : answer.maximum))
+            }
+            if let needed = answer.needed, !rate && needed != ceil(needed) && ceil(needed) <= answer.maximum {
+                Text(zh ? "按整数计分时至少需要 \(scoreText(ceil(needed))) 分。" : "For whole marks, aim for \(scoreText(ceil(needed))).")
+                    .fontWeight(.medium)
+            }
+            if let points, let scale = entry?.scale, let bonus = entry?.bonus, let minimum = scale.minimumPercent(for: points - bonus),
+               minimum > answer.result + 1e-9 {
+                Text(zh ? "校宝按一位小数换算" : "Rounded to one decimal").gradeCaption()
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var nextFields: some View {

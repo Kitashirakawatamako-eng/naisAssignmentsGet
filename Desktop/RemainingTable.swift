@@ -16,6 +16,7 @@ struct RemainingTable: View {
     let fullSnapshot: Bool
     @Binding var goal: GoalSettings
     let reverse: (String) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var expanded: String?
     @State private var showActions = false
     @State private var batch = false
@@ -39,13 +40,16 @@ struct RemainingTable: View {
                 Text("No included GPA courses.")
             } else {
                 metrics(plan)
+                Divider()
                 controls
                 if !missing.isEmpty {
                     Text("Missing grades or invalid credits: \(missing.map(\.name).joined(separator: ", "))").foregroundStyle(.orange)
                 } else if goal.prior == nil {
                     Text("Enter the previous GPA and positive completed credits on the same scale.").foregroundStyle(.orange)
                 } else if let plan {
-                    guidance(plan)
+                    if !plan.actions.isEmpty || !plan.achieved || goal.options.goal == .courses || goal.options.strategy == .minimum {
+                        guidance(plan)
+                    }
                 } else {
                     let errors = models.filter { $0.forecast() == nil || !$0.settings.validFloor }.map(\.course.name)
                     Text(errors.isEmpty ? (zh ? "请检查目标或提升幅度。" : "Check the target or increase.")
@@ -53,7 +57,7 @@ struct RemainingTable: View {
                         .foregroundStyle(.orange)
                 }
                 tools
-                if batch { batchControls }
+                if batch { batchControls.gradeInset() }
                 if comparing { comparison }
                 courses(plan)
                 Text(zh ? "未填分数按类别均分预估，缺少均分时参考课程总评。同类项目按得分率等权计算。试算只保存在当前账号和学期，不修改校宝成绩。"
@@ -67,19 +71,10 @@ struct RemainingTable: View {
         let prior = goal.prior
         let projected = models.compactMap { $0.forecast() }
         let forecast = projected.count == models.count ? prior.flatMap { GoalCourse.total(projected, prior: $0)?.average } : nil
-        return HStack(spacing: 20) {
-            metric(zh ? "当前 GPA" : "Current GPA", prior.flatMap { GoalCourse.total(models.map(\.course), prior: $0)?.average })
-            metric(zh ? "预计 GPA" : "Forecast GPA", forecast, color: theme.primary)
-            metric(zh ? "采用建议后" : "With changes", plan?.projection)
-            metric(zh ? "可调范围内上限" : "Reachable GPA", plan?.reachable)
-        }
-    }
-
-    private func metric(_ title: String, _ value: Double?, color: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).foregroundStyle(.secondary)
-            Text(value.map(planGPA) ?? "—").font(.system(size: 26, weight: .semibold, design: .rounded)).foregroundStyle(color)
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        let current = prior.flatMap { GoalCourse.total(models.map(\.course), prior: $0)?.average }
+        return GradeForecast(current: current, forecast: forecast,
+                             target: goal.options.goal == .courses ? nil : plan?.target,
+                             limit: plan?.reachable, recommended: plan?.actions.isEmpty == false ? plan?.projection : nil)
     }
 
     private var controls: some View {
@@ -110,7 +105,7 @@ struct RemainingTable: View {
                 Text(zh ? "分摊提分压力" : "Balanced").tag(PlanOptions.Strategy.balanced)
                 Text(zh ? "测算最低要求" : "Minimum scores").tag(PlanOptions.Strategy.minimum)
             }.fixedSize()
-        }.textFieldStyle(.roundedBorder)
+        }.textFieldStyle(.roundedBorder).padding(.vertical, 2)
     }
 
     private func guidance(_ plan: ScorePlan) -> some View {
@@ -139,7 +134,7 @@ struct RemainingTable: View {
                     Button(zh ? "采用建议" : "Apply changes") {
                         undo = goal
                         plan.apply(to: &goal)
-                    }.buttonStyle(.borderedProminent).tint(theme.primary)
+                    }.buttonStyle(GradeActionStyle())
                 }
             }
             if gap > 1e-10 {
@@ -166,8 +161,7 @@ struct RemainingTable: View {
                 Text(zh ? "按可调项共同的最低得分率推算，可能低于预估。请把整组分数一起看，整分计分时向上取整。" :
                      "Minimum mode can lower estimates. Use these scores together and round up for whole marks.")
             } else if actions.isEmpty {
-                Text(zh ? "展开课程，填入一次测验或作业的预计得分，查看对 GPA 的影响。手填的分数会自动固定。" :
-                     "Expand a course and try a score. Typed scores are pinned automatically.")
+                Text(zh ? "手填分数会自动固定。" : "Typed scores are pinned automatically.")
             }
             ForEach(Array(actions.prefix(showActions ? actions.count : 2))) { row in
                 HStack(alignment: .firstTextBaseline) {
@@ -190,15 +184,14 @@ struct RemainingTable: View {
             if actions.count > 2 || actions.contains(where: { $0.changes.count > 2 }) {
                 Button(showActions ? (zh ? "收起建议" : "Show less") : (zh ? "查看全部 \(count) 项" : "Show all \(count) items")) {
                     showActions.toggle()
-                }.buttonStyle(.link)
+                }.buttonStyle(.borderless).foregroundStyle(theme.primary)
             }
-        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(theme.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 10))
+        }.gradeInset()
     }
 
     private var tools: some View {
         HStack {
-            Text(zh ? "各科明细" : "Course estimates").font(.headline)
+            Text(zh ? "各科明细" : "Course estimates").gradeHeading()
             let inputs = models.flatMap(\.inputs)
             let count = inputs.filter { !$0.exam }.count
             let finals = inputs.count - count
@@ -214,8 +207,19 @@ struct RemainingTable: View {
                     undo = nil
                 }
             }
-            Button(zh ? "批量预估" : "Set estimates") { batch.toggle() }
-            Button(zh ? "保存与对比 (\(goal.plans?.count ?? 0))" : "Compare (\(goal.plans?.count ?? 0))") { comparing.toggle() }
+            Button {
+                batch.toggle()
+                if batch { comparing = false }
+            } label: {
+                Label(zh ? "批量预估" : "Set estimates", systemImage: "square.and.pencil")
+            }.tint(batch ? theme.primary : nil)
+            Button {
+                comparing.toggle()
+                if comparing { batch = false }
+            } label: {
+                let count = goal.plans?.count ?? 0
+                Label((zh ? "保存与对比" : "Save & compare") + (count > 0 ? " (\(count))" : ""), systemImage: "square.stack")
+            }.tint(comparing ? theme.primary : nil)
         }
     }
 
@@ -282,51 +286,80 @@ struct RemainingTable: View {
                     Button(zh ? "删除" : "Delete") { undo = goal; goal.plans?.removeAll { $0.id == saved.id } }
                 }
             }
-        }.padding(12).background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        }.gradeInset()
     }
 
     private func courses(_ plan: ScorePlan?) -> some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(zh ? "展开课程填写分数" : "Expand to edit").frame(maxWidth: .infinity, alignment: .leading)
-                Text(zh ? "计入项" : "Items").frame(width: 72)
-                Text(zh ? "当前 → 预计总评" : "Grade → Estimate").frame(width: 172)
-                Text(zh ? "预计绩点" : "Est. points").frame(width: 92)
-                Text(zh ? "建议总评 / 绩点" : "Plan grade / pts").frame(width: 142)
-                Color.clear.frame(width: 75, height: 1)
-            }.font(.callout).foregroundStyle(.secondary).padding(.vertical, 8)
+        let suggested = plan?.actions.isEmpty == false
+        return VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Text(zh ? "课程 · 展开填分" : "Course · expand to edit").frame(maxWidth: .infinity, alignment: .leading)
+                Text(zh ? "计入项" : "Items").frame(width: 58)
+                Text(zh ? "当前总评" : "Current").frame(width: 82, alignment: .trailing)
+                Text(zh ? "预计总评" : "Forecast").frame(width: 172, alignment: .trailing)
+                Text(zh ? "课程绩点" : "Course points").frame(width: 106, alignment: .trailing)
+                if suggested { Text(zh ? "建议总评 / 绩点" : "Plan grade / pts").frame(width: 124, alignment: .trailing) }
+                Color.clear.frame(width: 90, height: 1)
+            }
+            .gradeCaption().padding(.horizontal, 10).padding(.vertical, 9)
+            .background(Color.primary.opacity(0.037), in: RoundedRectangle(cornerRadius: 5))
             ForEach(models) { model in
                 let row = plan?.rows.first { $0.id == model.id }
                 let estimate = model.forecast()
-                Divider()
-                HStack {
+                let open = expanded == model.id
+                HStack(spacing: 14) {
                     Button {
-                        expanded = expanded == model.id ? nil : model.id
+                        withAnimation(reduced ? nil : .easeOut(duration: 0.16)) {
+                            expanded = open ? nil : model.id
+                        }
                     } label: {
-                        HStack {
-                            Image(systemName: expanded == model.id ? "chevron.down" : "chevron.right").foregroundStyle(.secondary).frame(width: 14)
-                            Text(model.course.name).lineLimit(2).fontWeight(.medium)
-                            if !model.unmatched.isEmpty || !model.settings.validFloor || estimate == nil || row?.blocked == true {
-                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                        HStack(spacing: 14) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "chevron.right").font(.caption.weight(.bold))
+                                    .rotationEffect(.degrees(open ? 90 : 0)).foregroundStyle(.secondary)
+                                Text(model.course.name).lineLimit(2).font(.system(size: 14, weight: .medium)).help(model.course.name)
+                                if !model.unmatched.isEmpty || !model.settings.validFloor || estimate == nil || row?.blocked == true {
+                                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            Text(model.locked || !model.valid ? (zh ? "沿用" : "Held") : String(model.inputs.count))
+                                .foregroundStyle(.secondary).frame(width: 58)
+                            Text(model.course.percent.map(rateText) ?? "—").foregroundStyle(.secondary)
+                                .frame(width: 82, alignment: .trailing)
+                            HStack(spacing: 10) {
+                                if let percent = estimate?.percent {
+                                    GradeBar(fraction: percent / 100, previous: model.course.percent.flatMap {
+                                        abs(percent - $0) >= 0.01 ? $0 / 100 : nil
+                                    })
+                                    Text(rateText(percent)).fontWeight(.semibold).frame(width: 67, alignment: .trailing)
+                                } else { Text(verbatim: "—") }
+                            }.frame(width: 172, alignment: .trailing)
+                            pointsChange(model, projected: estimate?.points, tint: theme.primary)
+                                .frame(width: 106, alignment: .trailing)
+                            if suggested {
+                                Text(row.map { $0.changes.isEmpty ? "—" : ($0.after.percent.map(rateText) ?? "—") + " / " + scoreText($0.after.points ?? 0) } ?? "—")
+                                    .frame(width: 124, alignment: .trailing).foregroundStyle(theme.primary)
                             }
-                            Spacer()
-                            Text(model.locked || !model.valid ? (zh ? "沿用" : "Held") : String(model.inputs.count)).frame(width: 72)
-                            Text((model.course.percent.map(rateText) ?? "—") + " → " + (estimate?.percent.map(rateText) ?? "—")).frame(width: 172)
-                            Text(estimate?.points.map { scoreText($0) } ?? "—").frame(width: 92)
-                            Text(row.map { $0.changes.isEmpty ? "—" : ($0.after.percent.map(rateText) ?? "—") + " / " + scoreText($0.after.points ?? 0) } ?? "—")
-                                .frame(width: 142).foregroundStyle(theme.primary)
-                        }.padding(.vertical, 10).contentShape(Rectangle())
+                        }.frame(minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain)
-                    Button(zh ? "单科反推" : "Required") { reverse(model.id) }
-                        .buttonStyle(.link).frame(width: 75)
+                    Button { reverse(model.id) } label: {
+                        HStack(spacing: 5) {
+                            Text(zh ? "单科反推" : "Solve")
+                            Image(systemName: "arrow.up.right").font(.caption)
+                        }.foregroundStyle(theme.primary).padding(.vertical, 7).contentShape(Rectangle())
+                    }.buttonStyle(.plain).frame(width: 90, alignment: .trailing)
                 }
-                if expanded == model.id {
+                .padding(.horizontal, 10)
+                .background(theme.primary.opacity(open ? 0.055 : 0))
+                .gradeHover()
+                if open {
                     CourseScoreEditor(model: model, row: row, goal: $goal, reset: {
                         undo = goal
                         goal.setSettings(.init(), for: model.id)
                         goal.lockedCourses.remove(model.id)
-                    }).id(model.id).padding(.bottom, 10)
+                    }).id(model.id).padding(.bottom, 8)
                 }
+                Divider()
             }
         }
     }

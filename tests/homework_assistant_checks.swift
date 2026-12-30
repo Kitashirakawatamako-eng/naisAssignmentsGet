@@ -56,6 +56,7 @@ import SwiftUI
         try await checkAnswerWorkflow(in: dir)
         try checkDraftHistory(in: dir)
         checkDeadlinesAndTimetable()
+        checkSemesterTimeline()
         try checkWidgetAndAttachmentLibrary(in: dir)
         checkGradeAnalysis()
         checkGradeQueue()
@@ -440,6 +441,14 @@ import SwiftUI
     }
 
     static func checkGradeAnalysis() {
+        // A single result must not collapse the axis. Include both the estimate and target.
+        let close = gradeAxis([3.92, 4, 4.06], step: 0.25)
+        assert(close == 3.75...4.25)
+        assert(gradeAxis([0], step: 5) == 0...5)
+        assert(gradeAxis([95, 95], step: 5) == 90...100)
+        assert(gradeAxis([.nan, .infinity], step: 5) == 0...1)
+        assert(gradeAxis([0, 100, 105], step: 5).contains(105))
+
         let score = SchoolGrade(id: "1", course: "math", subject: "Math", title: "Grade", category: "Work",
                                 day: "2026-11-20", score: "340", total: "400", level: nil, exempt: false)
         var preferences = GradePreferences()
@@ -832,19 +841,63 @@ import SwiftUI
         let other = root.appendingPathComponent("part [2]_#1.txt")
         try "Other question".write(to: other, atomically: true, encoding: .utf8)
         let files = [first, other]
-        let onlyText = SchoolSubmission(task: task, files: [], text: "  第一题\r\n第二题")
-        assert(onlyText.valid && onlyText.overwrite && onlyText.answer == "  第一题\n第二题")
-        let request = onlyText.request(root: root)
-        assert(request["overwrite"] as? Bool == true)
-        assert(!SchoolSubmission(task: task, files: Array(repeating: first, count: 11), text: "x").valid)
-        assert(request["remark"] as? String == onlyText.answer && (request["files"] as? [String]) == [])
-        assert(!SchoolSubmission(task: task, files: [], text: "  \t\n").valid)
-        let onlyFiles = SchoolSubmission(task: task, files: files, text: " ")
+        let firstTask = Assignment(id: "456", course: "Math", subject: "数学", title: "题目", brief: "",
+                                   kind: "assignment", status: "未提交", submissionBucket: "unsubmitted", originalTitle: "New",
+                                   original: "", taskType: "", submission: nil, grade: nil, assignedDay: nil, due: nil,
+                                   actions: [], attachments: [], pending: true, translated: false, detailPending: false)
+        let firstPlan = SubmissionDraft().plan(task: firstTask, staged: files, receipt: nil)
+        assert(firstPlan.valid && !firstPlan.resubmitting && firstPlan.files == files)
+        assert(firstPlan.request(root: root)["keep_ids"] == nil && firstPlan.request(root: root)["revision"] == nil)
+        assert(SchoolSubmission(task: firstTask, files: [], text: "new").valid)
+        assert(!SchoolSubmission(task: firstTask, files: [], text: "  \n").valid)
+        let data = Data(#"{"submitted":true,"graded":false,"revision":"old","answer":"phone","checked_at":100,"files":[{"id":"1","name":"q.pdf","size":101},{"id":"2","name":"q.pdf","size":204}]}"#.utf8)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let old = try decoder.decode(SubmissionReceipt.self, from: data)
+        let draft = SubmissionDraft()
+        let unchanged = draft.plan(task: task, staged: files, receipt: old)
+        let fromPhone = draft.plan(task: firstTask, staged: files, receipt: old)
+        assert(fromPhone.resubmitting && fromPhone.files.isEmpty && fromPhone.kept == old.files)
+        assert(unchanged.kept.count == 2 && unchanged.answer == "phone" && unchanged.files.isEmpty && !unchanged.valid)
+        assert(!draft.plan(task: task, staged: files, receipt: nil).valid)
+        draft.keep(false, document: "2", in: old)
+        let justRemove = draft.plan(task: task, staged: files, receipt: old)
+        assert(justRemove.valid && justRemove.kept.map(\.id) == ["1"] && justRemove.files.isEmpty)
+        draft.select(other, true)
+        let mixed = draft.plan(task: task, staged: files, receipt: old)
+        let request = mixed.request(root: root)
+        assert(mixed.valid && mixed.resubmitting && mixed.fileCount == 2)
+        assert(request["keep_ids"] as? [String] == ["1"] && request["revision"] as? String == "old")
+        assert(request["remark"] as? String == "phone" && request["files"] as? [String] == [other.lastPathComponent])
+        assert(request["overwrite"] == nil && request["url"] == nil)
+        let saved = SubmissionReceipt(submitted: true, graded: false, revision: "saved", answer: "phone",
+                                      files: [old.files[0], .init(id: "9", name: other.lastPathComponent, size: 10)], checkedAt: 150)
+        assert(mixed.matches(saved) && !mixed.matches(old) && !mixed.matches(nil))
+        draft.saved(mixed)
+        let afterSave = draft.plan(task: task, staged: files, receipt: saved)
+        assert(!afterSave.valid && afterSave.files.isEmpty && afterSave.kept.count == 2)
+        draft.edit("Mac", against: old)
+        draft.keep(false, document: "1", in: old)
+        let latest = SubmissionReceipt(submitted: true, graded: false, revision: "new", answer: "Mobile",
+                                       files: old.files, checkedAt: 200)
+        assert(draft.needsChoice(latest) && draft.excluded(latest).isEmpty)
+        draft.edit("Mac", against: latest)
+        assert(!draft.needsChoice(latest))
+        draft.edit("", against: latest)
+        assert(draft.answer(latest).isEmpty)
+        assert(!SchoolSubmission(task: task, files: [], text: "", receipt: old, removedIDs: ["1", "2"]).valid)
+        let onlyText = SchoolSubmission(task: task, files: [], text: "  第一题\r\n第二题", receipt: old, removedIDs: ["1", "2"])
+        assert(onlyText.valid && onlyText.resubmitting && onlyText.answer == "  第一题\n第二题")
+        assert(onlyText.request(root: root)["keep_ids"] as? [String] == [])
+        assert(SchoolSubmission(task: task, files: Array(repeating: first, count: 8), text: "x", receipt: old).valid)
+        assert(!SchoolSubmission(task: task, files: Array(repeating: first, count: 9), text: "x", receipt: old).valid)
+        assert(!SchoolSubmission(task: task, files: [], text: "  \t\n", receipt: old, removedIDs: ["1", "2"]).valid)
+        let onlyFiles = SchoolSubmission(task: task, files: files, text: " ", receipt: old)
         assert(onlyFiles.valid && onlyFiles.request(root: root)["files"] as? [String] == files.map(\.lastPathComponent))
         assert(onlyFiles.request(root: root)["remark"] as? String == "")
-        assert(SchoolSubmission(task: task, files: [], text: String(repeating: "🌍", count: 500)).valid)
-        assert(!SchoolSubmission(task: task, files: files, text: String(repeating: "🌍", count: 500) + "a").valid)
-
+        assert(SchoolSubmission(task: task, files: [], text: String(repeating: "🌍", count: 500), receipt: old).valid)
+        assert(!SchoolSubmission(task: task, files: files, text: String(repeating: "🌍", count: 500) + "a", receipt: old).valid)
+        assert(SchoolSubmission.uploadName(URL(fileURLWithPath: "Photo.HEIC")) == "Photo.jpg")
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let source = AnswerSource(task, files: files)
         var memory = AnswerMemory()
@@ -998,6 +1051,100 @@ import SwiftUI
         let refreshed = DraftArchive.scan(root: root)
         assert(refreshed.entries.count == 4 && refreshed.entries[0].total == 1)
         print("Passed: local answer history, filters, Markdown excerpts, versions, legacy files and refresh.")
+    }
+
+    static func checkSemesterTimeline() {
+        let now = Beijing.parse("2026-12-29T00:00:00+08:00")!
+        func sample(_ id: String, _ seconds: TimeInterval? = nil, course: String = "math",
+                    assigned: String? = nil, pending: Bool = true, kind: String = "assignment",
+                    grade: String? = nil) -> Assignment {
+            let due = seconds.map { ISO8601DateFormatter().string(from: now.addingTimeInterval($0)) }
+            return Assignment(id: id, course: course, subject: course, title: id, brief: id, kind: kind,
+                              status: pending ? "未提交" : "已提交", submissionBucket: pending ? "unsubmitted" : "submitted",
+                              originalTitle: id, original: "", taskType: "", submission: nil, grade: grade,
+                              assignedDay: assigned, due: due, actions: [], attachments: [],
+                              pending: pending, translated: false, detailPending: false)
+        }
+        let limit = 72.0 * 3600
+        let tasks = [
+            sample("overdue", -1), sample("today", 0, assigned: "2026-09-01"),
+            sample("limit", limit, course: "science"), sample("later", limit + 1),
+            sample("submitted", 10, pending: false), sample("graded", 10, grade: "0 / 100"),
+            sample("done", 30).resolvingCompletion(true),
+            sample("record", 10, assigned: "2026-09-02", kind: "record"),
+            sample("fallback", assigned: "2026-12-29"), sample("unknown", assigned: "0001-01-01")
+        ]
+        let index = SemesterIndex(tasks.reversed() + [tasks[0]])
+        var view = SemesterSelection()
+        func timeline(_ date: Date = now) -> SemesterTimeline {
+            SemesterTimeline(index: index, startDay: "2026-09-01", endDay: "2026-12-31", selection: view, now: date)
+        }
+        let term = timeline()
+        assert(term.total == tasks.count && term.shown == term.total && term.undated == 1)
+        assert(term.pending == 6 && term.urgent == 3 && timeline(now.addingTimeInterval(1)).urgent == 4)
+        assert(term.days.first?.id == "2026-09-02" && term.days.last?.id == "undated")
+        assert(term.days.last?.entries.first?.id == "unknown")
+        assert(term.days.first { $0.id == "2026-12-29" }?.entries.last?.id == "fallback")
+        assert(term.initialDay(now: now, selection: view) == "2026-12-29")
+        assert(Beijing.day(term.end) == "2027-01-01" && term.cells.reduce(0) { $0 + $1.count } == 9)
+        assert(term.cells.reduce(0) { $0 + $1.urgent } == term.urgent)
+        // Tuesday 1 September through Friday 1 January, padded with no
+        // interactive dates outside the semester. Count each calendar day once.
+        assert(term.cells.count == 123 && term.weeks == 18 && term.leadingDays == 1)
+        assert(term.cell(week: 0, weekday: 0) == nil && term.cell(week: 0, weekday: 1)?.date == term.start)
+        assert(term.cell(week: 0, weekday: 1)?.level == 0 && term.cell(week: 0, weekday: 2)?.level == 1)
+        assert(term.cell(week: 17, weekday: 4)?.date == term.end && term.cell(week: 17, weekday: 5) == nil)
+        let allDates = (0..<term.weeks).flatMap { week in
+            (0..<7).compactMap { term.cell(week: week, weekday: $0)?.date }
+        }
+        assert(allDates == term.cells.map(\.date) && Set(allDates).count == term.cells.count)
+        let today = term.cell(week: 17, weekday: 1)!
+        assert(today.date == now && today.level == 4 && today.count == 5 && today.pending == 2 && today.urgent == 1)
+        view.focus = today.date
+        assert(timeline().shown == 5 && timeline().days.count == 1 && timeline().cells.map(\.count) == term.cells.map(\.count))
+        view.focus = term.start
+        assert(timeline().days.isEmpty && timeline().selected?.count == 0)
+        view.focus = nil
+        view.lastTask = "record"
+        assert(timeline().initialDay(now: now, selection: view) == "2026-09-02")
+        view.lastTask = nil
+        view.filter = .urgent
+        let urgent = timeline()
+        assert(urgent.days.flatMap(\.entries).map(\.id) == ["overdue", "today", "limit"])
+        assert(urgent.initialDay(now: now, selection: view) == "2026-12-28")
+        view.course = "science"
+        assert(timeline().total == 1 && timeline().days.first?.id == "2027-01-01")
+        view.course = nil
+        view.filter = .undated
+        assert(timeline().shown == 1)
+        view.show(.month)
+        let december = timeline()
+        assert(view.filter == .all && december.shown == 6 && december.cells.count == 31)
+        assert(december.cell(week: 4, weekday: 1)?.entries.map(\.id) == today.entries.map(\.id))
+        assert(december.previous && december.next)
+        view.step(1, from: december.start)
+        let january = timeline()
+        assert(january.shown == 2 && january.previous && !january.next)
+        view.focus = january.cells.first?.date
+        view.show(.week)
+        let week = timeline()
+        assert(Beijing.day(week.start) == "2026-12-28" && Beijing.day(week.end) == "2027-01-03")
+        assert(week.cells.count == 7 && week.total == 8 && week.urgent == 3)
+        assert(week.cell(week: 0, weekday: 1)?.level == today.level)
+        view.focus = week.cells[1].date
+        view.filter = .pending
+        let tuesday = timeline()
+        assert(tuesday.days.count == 1 && tuesday.days.first?.entries.map(\.id) == ["today", "fallback"])
+        assert(tuesday.total == 5 && tuesday.shown == 2 && tuesday.selected?.urgent == 1)
+        assert(tuesday.cells.reduce(0) { $0 + $1.count } == 5)
+        view = SemesterSelection(scale: .month, anchor: Beijing.parseDay("2028-01-31"))
+        view.step(1, from: timeline().start)
+        assert(timeline().cells.count == 29 && Beijing.day(timeline().end) == "2028-02-29")
+        view.anchor = Beijing.parseDay("2027-05-01")
+        assert(timeline().weeks == 6 && timeline().cell(week: 5, weekday: 0)?.date == Beijing.parseDay("2027-05-31"))
+        let empty = SemesterTimeline(index: SemesterIndex([]), startDay: nil, endDay: nil, selection: .init(), now: now)
+        assert(empty.days.isEmpty && empty.nearestDay(to: now) == nil)
+        print("Passed: semester timeline, deadline boundaries, status and date fallbacks, week/month navigation and filters.")
     }
 
     static func checkDeadlinesAndTimetable() {
