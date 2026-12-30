@@ -10,31 +10,8 @@ private struct BackendEvent: Decodable {
     let error: String?
     let requiresLogin: Bool?
     let stage: String?
-}
-
-struct SchoolSubmission {
-    static let limit = 1000
-    let taskID: String
-    let overwrite: Bool
-    let files: [URL]
-    let answer: String
-
-    init(task: Assignment, files: [URL], text: String) {
-        taskID = task.id
-        overwrite = task.submissionBucket == "submitted"
-        self.files = files
-        answer = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-    }
-
-    var count: Int { answer.utf16.count }
-    var hasText: Bool { !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    var valid: Bool { count <= Self.limit && files.count <= 10 && (hasText || !files.isEmpty) }
-
-    func request(root: URL) -> [String: Any] {
-        let relative = files.map { $0.path.replacingOccurrences(of: root.path + "/", with: "", options: .anchored) }
-        return ["action": "submit", "task": taskID, "files": relative,
-                "remark": hasText ? answer : "", "overwrite": overwrite]
-    }
+    let receipt: SubmissionReceipt?
+    let unconfirmed: Bool?
 }
 
 enum GradeSyncPhase {
@@ -117,9 +94,13 @@ final class AssignmentStore: ObservableObject {
     @Published private(set) var submitting = false
     @Published private(set) var submitNotices: [String: SubmitNotice] = [:]
     @Published private(set) var dropNoticeTask: String?
-    private var pendingSubmitID: String?
-    // Keep unsent text across selection changes without publishing every keystroke to the entire window.
-    private var submissionAnswers: [String: String] = [:]
+    private var pendingPlan: SchoolSubmission?
+    private var pendingSubmitID: String? { pendingPlan?.taskID }
+    private var reviewID: String?
+    @Published private var nextReviewID: String?
+    @Published private var liveReceipts: [String: SubmissionReceipt] = [:]
+    @Published private(set) var unconfirmedSubmissions: [String: SchoolSubmission] = [:]
+    private var drafts: [String: SubmissionDraft] = [:]
     @Published var watchDownloads: Bool {
         didSet {
             defaults.set(watchDownloads, forKey: "watchDownloadsForAirDrop")
@@ -843,11 +824,12 @@ final class AssignmentStore: ObservableObject {
             }
             do {
                 try FileManager.default.copyItem(at: url, to: target)
+                submissionDraft(id).select(target, true)
                 added += 1
             } catch { skipped += 1 }
         }
         if added > 0 {
-            submitNotices[id] = nil
+            clearSubmitNotice(id)
             submissionRevision += 1
         }
         return (added, skipped)
@@ -856,7 +838,7 @@ final class AssignmentStore: ObservableObject {
     func removeSubmissionFile(_ url: URL, from id: String) {
         guard canEdit(id), pendingSubmitID != id else { return }
         try? FileManager.default.removeItem(at: url)
-        submitNotices[id] = nil
+        clearSubmitNotice(id)
         submissionRevision += 1
     }
 
@@ -882,39 +864,103 @@ final class AssignmentStore: ObservableObject {
         }
     }
 
-    func submissionAnswer(for id: String) -> String { submissionAnswers[id] ?? "" }
+    func submissionDraft(_ id: String) -> SubmissionDraft {
+        if let draft = drafts[id] { return draft }
+        let draft = SubmissionDraft()
+        drafts[id] = draft
+        return draft
+    }
 
-    func stageAnswer(_ text: String, for id: String) {
-        submissionAnswers[id] = text.isEmpty ? nil : text
-        if submitNotices[id] != nil { submitNotices[id] = nil }
+    func receipt(for id: String) -> SubmissionReceipt? {
+        let cached = snapshot.submissionRecords?[id]
+        guard let live = liveReceipts[id] else { return cached }
+        if let cached, cached.checkedAt > live.checkedAt { return cached }
+        return live
+    }
+
+    func reviewing(_ id: String) -> Bool { reviewID == id || nextReviewID == id }
+
+    func clearSubmitNotice(_ id: String) {
+        if submitNotices[id] != nil && unconfirmedSubmissions[id] == nil { submitNotices[id] = nil }
+    }
+
+    func reviewSubmission(_ id: String) {
+        guard canEdit(id), !submitting, !reviewing(id) else { return }
+        nextReviewID = id
+        startReviewIfIdle()
+    }
+
+    private func startReviewIfIdle() {
+        guard !requesting, let id = nextReviewID else { return }
+        nextReviewID = nil
+        guard selectedID == id, canEdit(id) else { return }
+        if process == nil {
+            do { try connect() } catch {
+                submitNotices[id] = SubmitNotice(text: error.localizedDescription, ok: false)
+                return
+            }
+        }
+        reviewID = id
+        if !send(["action": "review-submission", "task": id]) {
+            reviewID = nil
+            submitNotices[id] = SubmitNotice(text: "The sync service stopped. Try again.", ok: false)
+        }
     }
 
     func submitToSchool(_ submission: SchoolSubmission) {
         let id = submission.taskID
         guard !submitting, selectedID == id,
               let task = snapshot.tasks.first(where: { $0.id == id }), !task.isGraded else { return }
-        guard submission.valid, submission.files == submissionFiles(id),
-              submission.answer == SchoolSubmission(task: task, files: submission.files, text: submissionAnswer(for: id)).answer,
-              submission.overwrite == (task.submissionBucket == "submitted") else {
+        let draft = submissionDraft(id)
+        let latest = receipt(for: id)
+        guard submission.valid, !reviewing(id), unconfirmedSubmissions[id] == nil, !draft.needsChoice(latest),
+              submission == draft.plan(task: task, staged: submissionFiles(id), receipt: latest) else {
             submitNotices[id] = SubmitNotice(text: "Submission changed. Review the answer and files, then confirm again.", ok: false)
+            return
+        }
+        guard !requesting else {
+            submitNotices[id] = SubmitNotice(text: "Sync in progress. Confirm again when it finishes.", ok: false)
             return
         }
         if process == nil {
             do { try connect() } catch {
-                submitNotices[task.id] = SubmitNotice(text: error.localizedDescription, ok: false)
+                submitNotices[id] = SubmitNotice(text: error.localizedDescription, ok: false)
                 return
             }
         }
         submitting = true
-        pendingSubmitID = task.id
-        submitNotices[task.id] = nil
+        pendingPlan = submission
+        submitNotices[id] = nil
         if !send(submission.request(root: root)) {
             submitting = false
-            pendingSubmitID = nil
+            pendingPlan = nil
             if submitNotices[id] == nil {
                 submitNotices[id] = SubmitNotice(text: "The sync service stopped. Try again.", ok: false)
             }
         }
+    }
+
+    private func finishSubmission(_ event: BackendEvent) {
+        guard let plan = pendingPlan else { return }
+        let id = plan.taskID
+        pendingPlan = nil
+        submitting = false
+        if let receipt = event.receipt { liveReceipts[id] = receipt }
+        if let error = event.error {
+            if event.unconfirmed == true { unconfirmedSubmissions[id] = plan }
+            submitNotices[id] = SubmitNotice(text: error, ok: false)
+            return
+        }
+        if plan.matches(event.receipt) {
+            submissionDraft(id).saved(plan)
+            submitNotices[id] = SubmitNotice(text: "Submitted to the school.", ok: true)
+        } else {
+            unconfirmedSubmissions[id] = plan
+            submitNotices[id] = SubmitNotice(text: "Schoolis accepted the request. Refresh and check the saved answer and files before resubmitting.", ok: false)
+        }
+        submissionRevision += 1
+        // Refresh task status after displaying the receipt. A refresh failure must never replay Save.
+        refreshAfterRequest = true
     }
 
     func dropFiles(_ providers: [NSItemProvider], for id: String) {
@@ -1066,9 +1112,15 @@ final class AssignmentStore: ObservableObject {
         guard process != nil else { return }
         if let id = pendingSubmitID {
             submitting = false
-            pendingSubmitID = nil
+            unconfirmedSubmissions[id] = pendingPlan
+            pendingPlan = nil
             submitNotices[id] = SubmitNotice(text: "Submission status unknown. Check the school site before resubmitting.", ok: false)
         }
+        for id in [reviewID, nextReviewID].compactMap({ $0 }) {
+            submitNotices[id] = SubmitNotice(text: "The sync service stopped. Try again.", ok: false)
+        }
+        reviewID = nil
+        nextReviewID = nil
         if requestedAction == "configure" || requestedAction == "verify" {
             settingsIssue = "The sync service stopped. Try verifying again."
         }
@@ -1139,14 +1191,23 @@ final class AssignmentStore: ObservableObject {
                     needsLogin = false
                     refreshAfterRequest = true
                 }
-            } else if event.operation == "submit" {
-                submitting = false
-                if let id = pendingSubmitID {
-                    let ok = event.error == nil
-                    submitNotices[id] = SubmitNotice(text: event.error ?? "Submitted to the school.", ok: ok)
-                    if ok { submissionRevision += 1 }
+            } else if event.operation == "review-submission" {
+                if let id = reviewID {
+                    if let receipt = event.receipt {
+                        liveReceipts[id] = receipt
+                        if let previous = unconfirmedSubmissions.removeValue(forKey: id), previous.matches(receipt) {
+                            submissionDraft(id).saved(previous)
+                            submitNotices[id] = SubmitNotice(text: "Submitted to the school.", ok: true)
+                        } else {
+                            submitNotices[id] = nil
+                        }
+                    } else {
+                        submitNotices[id] = SubmitNotice(text: event.error ?? "Could not read the Schoolis submission.", ok: false)
+                    }
                 }
-                pendingSubmitID = nil
+                reviewID = nil
+            } else if event.operation == "submit" {
+                finishSubmission(event)
             } else if event.operation == "grades" || event.operation == "import-grade-dump" {
                 gradeIssue = event.error
             } else if let error = event.error {
@@ -1167,6 +1228,8 @@ final class AssignmentStore: ObservableObject {
             if startGrades {
                 syncSemesterGrades()
             }
+            if requesting { return }
+            startReviewIfIdle()
             if requesting { return }
             if timetableAfterRequest {
                 timetableAfterRequest = false

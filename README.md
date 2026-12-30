@@ -32,7 +32,10 @@
 - **Add Files…** 可一次选多个文件，也可以直接把文件拖进详情页。文件只复制到本机 `data/submissions/<任务>/`，不会上传。
 - **我的回答 · 校宝文字提交** 支持纯文字、纯附件或两者一起交。文字上限按校宝的 1000 字计算，换行保留，表情可能占两格。切换作业时各自的输入会保留到退出应用。
 - 打开 **设置 → Collect AirDropped files** 后，标记期间新出现在「下载」里的文件（隔空投送默认落点）会自动加进当前作业。
-- 点 **提交到学校** 后核对字数和附件数。确认后才会提交并同步状态。**重新提交会覆盖上次所有文字和附件**，要保留的内容请一并放入本次提交。已评分作业保持只读。
+- **手机交过，电脑补交**  打开作业详情，在 **校宝已提交** 核对原来的文字和附件。手机刚交完时可点 **刷新提交记录**。校宝上的附件默认全选，直接复用已上传文件，不下载或重新上传。
+- **换一份文件**  取消勾选旧版，再点 **添加文件…** 选择新版。文件按校宝编号区分，同名文件也需分别勾选。上次留在本机的暂存副本默认不重复上传，可展开重新选择。
+- **确认清单**  点 **核对并重交** 查看保留、新增、移除的文件及最终文字，确认后才写入校宝。附件合计最多 10 个，至少留一份附件或填写文字。已评分作业只读。
+- **提交冲突**  发现其他设备有更新或老师刚评分时，应用会停止提交。若校宝没有返回明确的保存结果，请先刷新核对。切勿连续重交。
 
 ## 用 AI 助手修改答案
 
@@ -151,7 +154,7 @@ Use the arrows to order files. Multi-file drafts start with a linked table of co
 
 For one hour after each new answer, choose **Revise answer** in history. A revision sends the teacher’s instructions, filenames, selected answer and recent requests from that branch to the chosen provider. It saves a separate version and leaves the original files on your Mac. Expiry removes the conversation context. Answer files and saved prompts remain available.
 
-In the assignment’s **Submission** section, enter up to 1,000 characters under **My answer · Schoolis**, add files, or do both. Review the confirmation carefully. Resubmitting replaces all previous text and attachments.
+In the assignment’s **Submission** section, enter up to 1,000 characters under **My answer · Schoolis**, add files, or do both. If you already submitted from a phone, choose **Refresh submission** to see the saved text and files. **Submitted on Schoolis** keeps all existing files selected without downloading them. Uncheck a file to omit it, add new files, then choose **Review resubmission** and verify the final list. Only new files are uploaded. If Schoolis reports a change or the save cannot be confirmed, refresh and review the result before trying again.
 
 Answers are saved as Markdown drafts in the app data directory under **AI Homework/**. Open **Answer history** and press **⌘F** to search titles, subjects and answer text on this Mac. Filter by subject or use **Answers for this assignment** when the current assignment has saved answers with the same subject and title. Versions are numbered by file modification time, newest shown first. Use **Export…** or **Show in Finder**, and review before submitting yourself. Missing information is identified instead of invented. Cancel stops the request; errors and incomplete responses do not save an answer file.
 

@@ -7,7 +7,7 @@ import sys
 import time
 
 import school_tasks as school
-from school_submit import submit as submit_task
+from school_submit import SaveUnconfirmed, SubmissionChanged, SubmissionRecord, submit as submit_task
 from school_grades import DYNAMIC_FILE, DYNAMIC_STATUS_FILE, add_count_estimates, category_history, retain_category_history, course_categories, read_dump, semester_summary
 from school_timetable import REFRESH_SECONDS, TIMETABLE_FILE, load_timetable, read_timetable, week_start
 from task_report import SUBJECT_NAMES, display_status, pending, submission_bucket, task_summary
@@ -221,6 +221,23 @@ def grade_snapshot(root, state, subjects):
             "records": sorted(records, key=lambda x: (x.get("day") or "", x["id"]), reverse=True)}
 
 
+def cached_receipt(root, ident):
+    # Read the same private detail cache as the sync worker. These files are not task
+    # attachments and must never enter its download queue, reports or widget payload.
+    path = root / "data/tasks" / school.fingerprint(ident)[:24] / "source.json"
+    try:
+        archived = school.load_json(path, {})
+        if isinstance(archived, dict) and archived.get("detail"):
+            checked = school.due_date(archived.get("detail_checked_at"))
+            record = SubmissionRecord(ident, archived["detail"], checked.timestamp() if checked else 0)
+            if record.submitted:
+                return record.receipt()
+    except (school.SyncError, OSError, ValueError, TypeError):
+        # A missing or damaged cache must not take down the entire task list.
+        pass
+    return None
+
+
 def snapshot(root, model_dir=None):
     latest = school.load_latest_report(root)
     checked_at = school.due_date(latest.get("checked_at"))
@@ -241,6 +258,7 @@ def snapshot(root, model_dir=None):
         grades = {record["id"]: grade_label(record) for record in book["records"] if not record["exempt"]}
     english_names = {item["name"]: item["english_name"] for item in (book.get("dynamic") or {}).get("courses", [])}
     cards = []
+    receipts = {}
     for ident, task in (historical | daily | current).items():
         course = task["subject"]
         indexed_only = ident in historical and ident not in daily and ident not in current
@@ -256,6 +274,10 @@ def snapshot(root, model_dir=None):
         # A long project may have started before the detail window but still have
         # a current deadline. Only trust explicit open states in a list-only row.
         bucket = submission_bucket(task)
+        if bucket == "submitted" or str(task.get("submission_state")) in ("3", "5"):
+            receipt = cached_receipt(root, ident)
+            if receipt:
+                receipts[ident] = receipt
         explicit_open = bucket == "unsubmitted" or (
             task.get("kind") == "confirm" and str(task.get("submission_state")) == "2")
         actionable = pending(task)
@@ -289,6 +311,7 @@ def snapshot(root, model_dir=None):
     return {
         "checked_at": checked_at.isoformat(timespec="seconds") if checked_at else None,
         "tasks": cards,
+        "submission_records": receipts,
         "warning_count": len(latest.get("warnings", [])),
         "auto_login": settings.get("enabled") is True,
         "has_session": (root / ".private/session.json").is_file(),
@@ -557,6 +580,8 @@ class DesktopBackend:
         now = datetime.now(school.TZ)
         error = None
         requires_login = False
+        receipt = None
+        unconfirmed = False
         try:
             if action == "poll":
                 language = request.get("language")
@@ -601,13 +626,16 @@ class DesktopBackend:
                         raise school.SyncError("无法导入校宝采集文件，请选择包含原始成绩响应的目录。") from exc
                     if not result["updated"]:
                         raise school.SyncError("本机已有更新的校宝成绩，已使用较新的记录。")
-            elif action == "submit":
-                emit("working", operation="submit")
+            elif action in ("submit", "review-submission"):
+                emit("working", operation=action)
                 staged = []
                 root_path = os.path.realpath(self.root)
                 task_id = request.get("task")
                 if not isinstance(task_id, str) or not task_id.strip() or task_id in (".", "..") or "/" in task_id:
                     raise school.SyncError("缺少有效的任务编号，无法提交。")
+                if action == "review-submission":
+                    receipt = school.check_with_login(lambda client: SubmissionRecord.fetch(client, task_id)).receipt()
+                    return
                 staging = os.path.join(root_path, "data", "submissions", task_id)
                 for name in request.get("files") or []:
                     path = os.path.realpath(name if os.path.isabs(name) else os.path.join(root_path, name))
@@ -621,13 +649,17 @@ class DesktopBackend:
                         raise school.SyncError("未找到这项作业，请先同步。")
                     if target["status"] == "已批改":
                         raise school.SyncError("这项作业已评分，无法再次提交。")
+                    if request.get("revision") is not None and not isinstance(request.get("remark"), str):
+                        raise school.SyncError("请先核对校宝原来的文字回答。")
                     school.check_with_login(lambda client: submit_task(
-                        client, task_id, staged, request.get("remark") or "",
-                        overwrite=request.get("overwrite") is True))
+                        client, task_id, staged, request.get("remark", ""),
+                        revision=request.get("revision"), keep_ids=request.get("keep_ids")))
+                # Never retry a successful Save because a follow-up read failed.
                 try:
-                    self.synchronize(now, manual=True)
-                except school.SyncError:
+                    receipt = school.check_with_login(lambda client: SubmissionRecord.fetch(client, task_id)).receipt()
+                except (school.SyncError, OSError, ValueError, TypeError):
                     pass
+                self.next_check = 0
             elif action == "configure":
                 emit("working", operation="configure")
                 school.configure_auto_login(request["name"], request.pop("password"))
@@ -638,6 +670,12 @@ class DesktopBackend:
                 school.accept_browser_session(request.pop("cookies", []))
                 self.next_timetable = 0.0
                 self.next_grades = 0.0
+        except SaveUnconfirmed as exc:
+            unconfirmed = True
+            error = str(exc)
+        except SubmissionChanged as exc:
+            receipt = exc.receipt
+            error = str(exc)
         except school.SyncError as exc:
             error = desktop_error(str(exc))
             requires_login = isinstance(exc, school.LoginRequired)
@@ -652,12 +690,14 @@ class DesktopBackend:
                 except OSError:
                     error = error or "无法写入成绩同步状态。"
             try:
-                self.update_snapshot()
+                if operation not in ("submit", "review-submission"):
+                    self.update_snapshot()
                 if operation in ("grades", "import-grade-dump") and not error and not self.grade_failures:
                     self.grades_changed = False
             except (OSError, ValueError, KeyError):
                 error = error or "暂时无法读取本地作业记录。"
-            emit("finished", operation=operation, error=error, requires_login=requires_login)
+            emit("finished", operation=operation, error=error, requires_login=requires_login,
+                 receipt=receipt, unconfirmed=unconfirmed)
 
 
 def main():

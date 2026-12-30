@@ -230,7 +230,21 @@ struct Attachment: Decodable, Equatable {
     }
 }
 
+// The desktop receives only a review copy. Reusable URLs remain in the school client.
+struct SubmissionReceipt: Decodable, Equatable {
+    struct Document: Decodable, Equatable, Identifiable {
+        let id, name: String
+        let size: Int64
+    }
+
+    let submitted, graded: Bool
+    let revision, answer: String
+    let files: [Document]
+    let checkedAt: Double
+}
+
 struct AssignmentSnapshot: Decodable {
+    var submissionRecords: [String: SubmissionReceipt]? = nil
     var checkedAt: String? = nil
     var tasks: [Assignment] = []
     var warningCount = 0

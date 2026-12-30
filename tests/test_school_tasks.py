@@ -939,6 +939,39 @@ class AccountIsolationTests(unittest.TestCase):
 
 
 class SubmitTests(unittest.TestCase):
+    @staticmethod
+    def phone():
+        def document(doc_id):
+            return {"id": doc_id, "type": ".pdf", "size": 120 + doc_id,
+                    "name": "page.pdf", "url": f"https://schoolis.cn/doc/{doc_id}"}
+        return {"id": 1, "learningTaskState": 3, "stuCommitTime": "2026-11-11T10:30:00",
+                "remark": "原回答\n第二行", "learningTaskDocuments": [document(8)],
+                "teacherCommentDocuments": [document(9)],
+                "learningTaskStudentDocuments": [document(11), document(12)]}
+
+    def test_sync_exposes_only_student_metadata_without_downloading_it(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        client = FakeClient()
+        client.rows[0].update(id="1", learningTaskState=3)
+        client.detail = self.phone()
+        client.detail["learningTaskDocuments"] = []
+        client.download = MagicMock()
+        app.sync(client, root, NOW)
+        view = desktop_bridge.snapshot(root)
+        receipt = view["submission_records"]["1"]
+        self.assertTrue(receipt["submitted"])
+        self.assertEqual(receipt["answer"], client.detail["remark"])
+        self.assertEqual(receipt["files"], [
+            {"id": "11", "name": "page.pdf", "size": 131}, {"id": "12", "name": "page.pdf", "size": 132}])
+        self.assertNotIn("url", str(receipt))
+        self.assertNotIn("原回答", (root / "reports/latest.json").read_text())
+        self.assertFalse(view["tasks"][0]["attachments"])
+        client.download.assert_not_called()
+        client.detail["remark"] = "新回答"
+        app.sync(client, root, NOW + timedelta(minutes=1), refresh_details=True)
+        self.assertNotEqual(desktop_bridge.snapshot(root)["submission_records"]["1"]["revision"], receipt["revision"])
+        client.download.assert_not_called()
+
     def test_desktop_text_submission_forwards_answer_and_refreshes(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(app, "ROOT", root))
@@ -956,7 +989,10 @@ class SubmitTests(unittest.TestCase):
             client._json_request.assert_called_once_with("/api/LearningTask/Save", {}, body={
                 "learningTaskId": "1", "remark": "一\n二", "learningTaskStudentDocuments": []})
             self.assertIsNone(events.call_args.kwargs["error"])
-            refresh.assert_called_once()
+            # Save acknowledgement is returned first. Swift queues the regular sync separately.
+            refresh.assert_not_called()
+            self.assertEqual(backend.next_check, 0)
+            self.assertIn("receipt", events.call_args.kwargs)
             client._json_request.reset_mock()
             backend.handle({"action": "submit", "task": "1", "files": ["data/submissions/2/b.pdf"]})
             self.assertIn("暂存", events.call_args.kwargs["error"])
@@ -965,16 +1001,131 @@ class SubmitTests(unittest.TestCase):
             backend.handle({"action": "submit", "task": "1", "files": [], "remark": "updated"})
             self.assertIn("覆盖", events.call_args.kwargs["error"])
             client._json_request.assert_not_called()
+            client.get.return_value = self.phone()
+            backend.handle({"action": "review-submission", "task": "1"})
+            self.assertIsNone(events.call_args.kwargs["error"])
+            record = events.call_args.kwargs["receipt"]
+            self.assertEqual(len(record["files"]), 2)
+            self.assertNotIn("url", str(record))
+            client._json_request.assert_not_called()
+            backend.handle({"action": "submit", "task": "1", "remark": "overwrite", "overwrite": True})
+            self.assertIn("覆盖", events.call_args.kwargs["error"])
+            self.assertEqual(events.call_args.kwargs["receipt"]["revision"], record["revision"])
+            client._json_request.assert_not_called()
             upload = root / "data/submissions/1/page.pdf"
             upload.parent.mkdir(parents=True)
             upload.write_bytes(b"example")
             client.upload.return_value = {"url": "example.pdf"}
             backend.handle({"action": "submit", "task": "1", "files": ["data/submissions/1/page.pdf"],
-                            "remark": "updated", "overwrite": True})
+                            "remark": "updated", "revision": record["revision"], "keep_ids": ["12"]})
             client._json_request.assert_called_once()
             saved = client._json_request.call_args.kwargs["body"]
             self.assertEqual(saved["remark"], "updated")
-            self.assertEqual(saved["learningTaskStudentDocuments"][0]["name"], "page.pdf")
+            docs = saved["learningTaskStudentDocuments"]
+            self.assertEqual(docs[0], self.phone()["learningTaskStudentDocuments"][1])
+            self.assertEqual([doc["id"] for doc in docs], [12, 0])
+            self.assertEqual(docs[1]["name"], "page.pdf")
+            client.upload.assert_called_once()
+            client.download.assert_not_called()
+
+    def test_remove_only_and_text_only_revisions(self):
+        detail = self.phone()
+        revision = school_submit.SubmissionRecord("1", detail).revision
+        for ids, answer in [(["11"], detail["remark"]), ([], "只交文字"), (["11", "12"], "")]:
+            client = MagicMock()
+            client.get.return_value = detail
+            client._json_request.return_value = {"state": 0, "data": True}
+            self.assertTrue(school_submit.submit(client, "1", [], answer, revision=revision, keep_ids=ids))
+            client.get.assert_called_once_with("/api/LearningTask/GetDetail", learningTaskId="1")
+            client.upload.assert_not_called()
+            client.download.assert_not_called()
+            expected = [doc for doc in detail["learningTaskStudentDocuments"] if str(doc["id"]) in ids]
+            client._json_request.assert_called_once_with("/api/LearningTask/Save", {}, body={
+                "learningTaskId": "1", "remark": answer, "learningTaskStudentDocuments": expected})
+
+    def test_no_implicit_removals_or_invalid_selection(self):
+        detail = self.phone()
+        client = MagicMock()
+        client.get.return_value = detail
+        revision = school_submit.SubmissionRecord("1", detail).revision
+        for ids, text in [(None, "edit"), ([], ""), (["11", "12"], detail["remark"]),
+                          (["11", "11"], "edit"), (["8"], "edit"), (["9"], "edit"),
+                          (["99"], "edit"), ("11", "edit"), ([{"url": "other"}], "edit")]:
+            with self.subTest(ids=ids), self.assertRaises(school_submit.SubmitError):
+                school_submit.submit(client, "1", [], text, revision=revision, keep_ids=ids)
+        with self.assertRaisesRegex(school_submit.SubmitError, "10"):
+            school_submit.submit(client, "1", ["new.pdf"] * 9, revision=revision, keep_ids=["11", "12"])
+        client.upload.assert_not_called()
+        client._json_request.assert_not_called()
+
+    def test_malformed_or_unreviewed_phone_submission_is_blocked(self):
+        detail = self.phone()
+        doc = detail["learningTaskStudentDocuments"][0]
+        for invalid in (dict(detail, id=2), dict(detail, remark=None), dict(detail, learningTaskStudentDocuments=None),
+                        dict(detail, mode=1), dict(detail, sourceType=2), dict(detail, finishState=6),
+                        {k: v for k, v in detail.items() if k != "learningTaskStudentDocuments"},
+                        {k: v for k, v in detail.items() if k != "remark"},
+                        dict(detail, learningTaskStudentDocuments=[doc, doc]),
+                        dict(detail, learningTaskStudentDocuments=[dict(doc, url="")]),
+                        dict(detail, learningTaskState=2), dict(detail, learningTaskState=5),
+                        dict(detail, learningTaskState=2, stuCommitTime=None)):
+            client = MagicMock()
+            client.get.return_value = invalid
+            with self.assertRaises(school_submit.SubmitError):
+                school_submit.submit(client, "1", [], "new")
+            client._json_request.assert_not_called()
+
+    def test_phone_changed_before_or_during_upload(self):
+        detail = self.phone()
+        revision = school_submit.SubmissionRecord("1", detail).revision
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        new = folder / "new.pdf"
+        new.write_bytes(b"new")
+        different_doc = copy.deepcopy(detail)
+        different_doc["learningTaskStudentDocuments"][0]["url"] += "-new"
+        for changed in (dict(detail, remark="手机有更新"), dict(detail, stuCommitTime="2026-11-11T11:05:00"),
+                        different_doc, dict(detail, learningTaskStudentDocuments=[]), {"learningTaskState": 2}):
+            for during in (True, False):
+                client = MagicMock()
+                client.get.side_effect = [detail, changed] if during else [changed]
+                client.upload.return_value = {"url": "new.pdf"}
+                with self.assertRaises(school_submit.SubmissionChanged) as caught:
+                    school_submit.submit(client, "1", [new], "desktop", revision=revision, keep_ids=["12"])
+                self.assertNotEqual(caught.exception.receipt["revision"], revision)
+                self.assertEqual(client.upload.call_count, int(during))
+                client._json_request.assert_not_called()
+
+    def test_lost_save_response_never_replays_upload_or_save(self):
+        for failure in [app.LoginRequired("expired"), app.TemporarySyncError("offline"), OSError("lost")]:
+            client = MagicMock()
+            client.get.return_value = {"learningTaskState": 2}
+            client._json_request.side_effect = failure
+            with self.assertRaises(school_submit.SaveUnconfirmed):
+                app.check_with_login(lambda active: school_submit.submit(active, "1", [], "text"), client=client)
+            client._json_request.assert_called_once()
+
+    def test_server_rejection_is_not_a_success(self):
+        client = MagicMock()
+        client.get.return_value = {"learningTaskState": 2}
+        client._json_request.return_value = {"state": 0, "data": False}
+        with self.assertRaisesRegex(school_submit.SubmitError, "未接受"):
+            school_submit.submit(client, "1", [], "answer")
+
+    def test_failed_readback_does_not_replay_successful_save(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(app, "ROOT", root))
+        self.enterContext(patch.object(app, "AttachmentWorker"))
+        events = self.enterContext(patch.object(desktop_bridge, "emit"))
+        client = MagicMock()
+        client.get.side_effect = [{"learningTaskState": 2}, app.SyncError("offline")]
+        client._json_request.return_value = {"state": 0, "data": True}
+        self.enterContext(patch.object(app, "check_with_login", side_effect=lambda check: check(client)))
+        self.enterContext(patch.object(desktop_bridge, "snapshot", return_value={
+            "tasks": [{"id": "1", "status": "未提交"}]}))
+        desktop_bridge.DesktopBackend().handle({"action": "submit", "task": "1", "remark": "text"})
+        client._json_request.assert_called_once()
+        self.assertIsNone(events.call_args.kwargs["receipt"])
+        self.assertIsNone(events.call_args.kwargs["error"])
 
     def test_incomplete_upload_or_concurrent_submission_never_overwrites(self):
         client = MagicMock()
@@ -1054,11 +1205,13 @@ class SubmitTests(unittest.TestCase):
             path = Path(folder) / "answer.pdf"
             path.write_bytes(b"%PDF-1.4 test")
             client = MagicMock()
-            client.get.return_value = {"learningTaskState": 3, "isSynchroToMobiled": False}
+            client.get.return_value = {"learningTaskState": 3, "isSynchroToMobiled": False,
+                                       "remark": "previous", "learningTaskStudentDocuments": []}
+            revision = school_submit.SubmissionRecord("1000001", client.get.return_value).revision
             client._json_request.return_value = {"state": 0, "data": True}
             with patch.object(school_submit.school, "unwrap", side_effect=lambda value: value.get("data")):
                 client.upload.return_value = {"url": "test.pdf"}
-                school_submit.submit(client, "1000001", [path], "done", overwrite=True)
+                school_submit.submit(client, "1000001", [path], "done", revision=revision, keep_ids=[])
             client.upload.assert_called_once()
             body = client._json_request.call_args[1]["body"]
             self.assertEqual(body["learningTaskId"], "1000001")
