@@ -1129,11 +1129,21 @@ import SwiftUI
         assert(allDates == term.cells.map(\.date) && Set(allDates).count == term.cells.count)
         let today = term.cell(week: 17, weekday: 1)!
         assert(today.date == now && today.level == 4 && today.count == 5 && today.pending == 2 && today.urgent == 1)
-        view.focus = today.date
+        // Collapsing displays one grid column without narrowing the term's agenda.
+        assert(term.previewWeek(around: now.addingTimeInterval(86399)) == 17)
+        assert(term.previewWeek(around: .distantPast) == 0 && term.previewWeek(around: .distantFuture) == 17)
+        assert(term.previewWeek(around: Beijing.parseDay("2026-09-06")!) == 0)
+        assert(term.previewWeek(around: Beijing.parseDay("2026-09-07")!) == 1)
+        assert(term.shown == tasks.count && view == SemesterSelection())
+        view.lastTask = "today"
+        view.toggleDay(today.date)
+        assert(view.lastTask == nil && view.scale == .semester && view.focus == today.date)
         assert(timeline().shown == 5 && timeline().days.count == 1 && timeline().cells.map(\.count) == term.cells.map(\.count))
-        view.focus = term.start
+        view.toggleDay(term.start)
+        assert(timeline().previewWeek(around: now) == 0)
         assert(timeline().days.isEmpty && timeline().selected?.count == 0)
-        view.focus = nil
+        view.toggleDay(term.start)
+        assert(view.focus == nil && timeline().shown == tasks.count)
         view.lastTask = "record"
         assert(timeline().initialDay(now: now, selection: view) == "2026-09-02")
         view.lastTask = nil
@@ -1154,11 +1164,14 @@ import SwiftUI
         view.step(1, from: december.start)
         let january = timeline()
         assert(january.shown == 2 && january.previous && !january.next)
+        assert(january.previewWeek(around: now) == 0 && january.cell(week: 0, weekday: 3) == nil)
+        assert(january.cell(week: 0, weekday: 4)?.urgent == 1)
         view.focus = january.cells.first?.date
         view.show(.week)
         let week = timeline()
         assert(Beijing.day(week.start) == "2026-12-28" && Beijing.day(week.end) == "2027-01-03")
         assert(week.cells.count == 7 && week.total == 8 && week.urgent == 3)
+        assert(week.previewWeek(around: now) == 0 && week.previewWeek(around: week.end) == 0)
         assert(week.cell(week: 0, weekday: 1)?.level == today.level)
         view.focus = week.cells[1].date
         view.filter = .pending

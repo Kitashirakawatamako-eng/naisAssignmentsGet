@@ -13,6 +13,7 @@ struct SemesterPlannerWindow: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.locale) private var locale
     @State private var jumpToToday = 0
+    @AppStorage("plannerHeatmapCollapsed") private var collapsed = false
     private var zh: Bool { locale.identifier.hasPrefix("zh") }
 
     var body: some View {
@@ -42,15 +43,25 @@ struct SemesterPlannerWindow: View {
             } else {
                 GeometryReader { area in
                     VStack(spacing: 0) {
-                        VStack(spacing: 14) {
-                            controls(timeline)
-                            if selection.filter != .undated {
-                                PlannerHeatmap(timeline: timeline, now: store.now, selection: $selection, zh: zh)
-                                    .frame(height: chartHeight(area.size))
+                        // Keep the agenda in the same view slot. Resizing the chart
+                        // must not recreate the scroll view or change its selection.
+                        Group {
+                            if collapsed {
+                                compactControls(timeline, narrow: area.size.width < 1000)
+                                    .padding(.vertical, 10)
+                            } else {
+                                VStack(spacing: 14) {
+                                    controls(timeline, narrow: area.size.width < 1000)
+                                    if selection.filter != .undated {
+                                        PlannerHeatmap(timeline: timeline, now: store.now, selection: $selection, zh: zh)
+                                            .frame(height: chartHeight(area.size))
+                                    }
+                                    filters(timeline)
+                                }
+                                .padding(.top, 14).padding(.bottom, 12)
                             }
-                            filters(timeline)
                         }
-                        .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 12)
+                        .padding(.horizontal, 24)
                         .background(theme.surface)
                         Divider()
                         list(timeline)
@@ -105,42 +116,107 @@ struct SemesterPlannerWindow: View {
         }
     }
 
-    private func controls(_ timeline: SemesterTimeline) -> some View {
-        HStack(spacing: 10) {
-            Text(period(timeline)).font(.system(size: 17, weight: .semibold))
-                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
-            if selection.scale != .semester {
-                Button { selection.step(-1, from: timeline.start) } label: {
-                    Label(zh ? "上一页" : "Previous period", systemImage: "chevron.left").labelStyle(.iconOnly)
-                }.disabled(!timeline.previous)
-                Button { selection.step(1, from: timeline.start) } label: {
-                    Label(zh ? "下一页" : "Next period", systemImage: "chevron.right").labelStyle(.iconOnly)
-                }.disabled(!timeline.next)
+    private func chartToggle(narrow: Bool) -> some View {
+        let title = collapsed ? (zh ? "展开热力图" : "Expand heatmap") : (zh ? "收起热力图" : "Collapse heatmap")
+        let short = collapsed ? (zh ? "展开" : "Expand") : (zh ? "收起" : "Collapse")
+        return Button {
+            collapsed.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: collapsed ? "chevron.down" : "chevron.up").font(.caption.bold())
+                Text(narrow ? short : title).font(.callout.weight(.medium))
             }
-            Button("Today") {
-                selection.anchor = nil
-                selection.focus = nil
-                selection.lastTask = nil
-                if selection.filter == .undated { selection.filter = .all }
-                jumpToToday += 1
-            }.help(zh ? "定位到今天或最近的任务" : "Jump to today or the nearest task")
-            Spacer()
-            Picker(zh ? "科目" : "Subject", selection: Binding(get: { selection.course }, set: {
-                selection.course = $0
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, 9).frame(height: 28)
+            .foregroundStyle(theme.primary)
+            .background(theme.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .help(collapsed ? (zh ? "恢复完整日历和每日预览" : "Restore the calendar and day preview")
+              : (zh ? "只显示一周热力图，保留时间轴的范围和筛选" : "Show a single row without narrowing the timeline"))
+    }
+
+    @ViewBuilder private func navigation(_ timeline: SemesterTimeline) -> some View {
+        if selection.scale != .semester {
+            Button { selection.step(-1, from: timeline.start) } label: {
+                Label(zh ? "上一页" : "Previous period", systemImage: "chevron.left").labelStyle(.iconOnly)
+            }.disabled(!timeline.previous)
+            Button { selection.step(1, from: timeline.start) } label: {
+                Label(zh ? "下一页" : "Next period", systemImage: "chevron.right").labelStyle(.iconOnly)
+            }.disabled(!timeline.next)
+        }
+        Button("Today") {
+            selection.anchor = nil
+            selection.focus = nil
+            selection.lastTask = nil
+            if selection.filter == .undated { selection.filter = .all }
+            jumpToToday += 1
+        }.help(zh ? "定位到今天或最近的任务" : "Jump to today or the nearest task")
+    }
+
+    private var coursePicker: some View {
+        Picker(zh ? "科目" : "Subject", selection: Binding(get: { selection.course }, set: {
+            selection.course = $0
+            selection.lastTask = nil
+        })) {
+            Text(zh ? "全部科目" : "All subjects").tag(String?.none)
+            ForEach(store.courses, id: \.id) { course in
+                let duplicate = store.courses.contains { $0.id != course.id && $0.label == course.label }
+                Text(zh || duplicate ? course.id : course.label).tag(Optional(course.id))
+            }
+        }.labelsHidden()
+    }
+
+    private func compactControls(_ timeline: SemesterTimeline, narrow: Bool) -> some View {
+        HStack(spacing: narrow ? 6 : 10) {
+            Picker(zh ? "时间范围" : "Period", selection: Binding(get: { selection.scale }, set: {
+                if $0 != selection.scale { selection.show($0) }
+            })) {
+                Text(zh ? "学期" : "Semester").tag(SemesterSelection.Scale.semester)
+                Text(zh ? "月" : "Month").tag(SemesterSelection.Scale.month)
+                Text(zh ? "周" : "Week").tag(SemesterSelection.Scale.week)
+            }.labelsHidden().frame(width: zh ? 66 : 98).help(period(timeline))
+            navigation(timeline)
+            Divider().frame(height: 16)
+            if selection.filter == .undated {
+                Spacer()
+            } else {
+                PlannerWeekStrip(timeline: timeline, now: store.now, selection: $selection, zh: zh)
+                Divider().frame(height: 16)
+            }
+            coursePicker.frame(width: narrow ? 108 : 142)
+            Picker(zh ? "任务筛选" : "Task filter", selection: Binding(get: { selection.filter }, set: {
+                selection.filter = $0
                 selection.lastTask = nil
             })) {
-                Text(zh ? "全部科目" : "All subjects").tag(String?.none)
-                ForEach(store.courses, id: \.id) { course in
-                    let duplicate = store.courses.contains { $0.id != course.id && $0.label == course.label }
-                    Text(zh || duplicate ? course.id : course.label).tag(Optional(course.id))
+                Text("\(zh ? "全部" : "All")  \(timeline.total)").tag(SemesterSelection.Filter.all)
+                Text("\(zh ? "待办" : "To do")  \(timeline.pending)").tag(SemesterSelection.Filter.pending)
+                Text("\(zh ? "临期和逾期" : "Urgent")  \(timeline.urgent)").tag(SemesterSelection.Filter.urgent)
+                if timeline.undated > 0 || selection.filter == .undated {
+                    Text("\(zh ? "日期未定" : "Undated")  \(timeline.undated)").tag(SemesterSelection.Filter.undated)
                 }
-            }.labelsHidden().frame(width: 148)
+            }.labelsHidden().frame(width: zh ? 124 : 116)
+            chartToggle(narrow: narrow)
+        }
+        .frame(height: 30)
+    }
+
+    private func controls(_ timeline: SemesterTimeline, narrow: Bool) -> some View {
+        HStack(spacing: narrow ? 6 : 10) {
+            Text(period(timeline)).font(.system(size: 17, weight: .semibold))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+            navigation(timeline)
+            Spacer(minLength: 0)
+            coursePicker.frame(width: narrow ? 108 : 148)
             Divider().frame(height: 16)
             HStack(spacing: 2) {
                 scaleButton(.semester, zh ? "学期" : "Semester")
                 scaleButton(.month, zh ? "月" : "Month")
                 scaleButton(.week, zh ? "周" : "Week")
-            }
+            }.fixedSize()
+            chartToggle(narrow: narrow)
         }.frame(height: 30)
     }
 

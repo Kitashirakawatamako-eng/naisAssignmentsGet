@@ -52,6 +52,11 @@ struct SemesterSelection: Hashable {
     var focus: Date?
     var lastTask: String?
 
+    mutating func toggleDay(_ date: Date) {
+        focus = focus == date ? nil : date
+        lastTask = nil
+    }
+
     mutating func show(_ scale: Scale) {
         if let focus { anchor = focus }
         self.scale = scale
@@ -101,6 +106,13 @@ struct SemesterTimeline {
         let i = week * 7 + weekday - leadingDays
         guard (0..<7).contains(weekday), cells.indices.contains(i) else { return nil }
         return cells[i]
+    }
+
+    // A smaller chart is a window into this same grid, never a new date filter.
+    func previewWeek(around date: Date) -> Int {
+        let day = min(end, max(start, selected?.date ?? date))
+        let offset = Beijing.calendar.dateComponents([.day], from: start, to: day).day ?? 0
+        return (leadingDays + offset) / 7
     }
 
     init(index: SemesterIndex, startDay: String?, endDay: String?, selection: SemesterSelection, now: Date) {
