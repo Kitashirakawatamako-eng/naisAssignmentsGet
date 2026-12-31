@@ -56,14 +56,7 @@ struct HomeworkApp: App {
 
     var body: some Scene {
         Window("Assignment Overview", id: "assignments") {
-            Group {
-                switch store.page {
-                case .assignments: AssignmentWindow(store: store)
-                case .timetable: TimetableWindow(store: store)
-                case .grades: GPAWindow(store: store)
-                case .planner: SemesterPlannerWindow(store: store, selection: $planning)
-                }
-            }
+            WorkspacePages(store: store, planning: $planning)
             .sheet(item: $widgetEditor) { slot in
                 VStack(alignment: .leading, spacing: 16) {
                     WidgetContentPicker(slot: slot, store: store)
@@ -78,6 +71,10 @@ struct HomeworkApp: App {
             }
             .modifier(AppearanceSurface())
             .onChange(of: theme) { _, _ in store.publishWidgets() }
+            .onChange(of: interfaceLanguage) { _, _ in store.languageChanged() }
+            .onChange(of: store.settingsOpen) { _, open in
+                if !open { store.refreshVisiblePage() }
+            }
             .onChange(of: store.snapshot.gradeBook?.semesterId) { old, new in
                 if old != nil && old != new { planning = SemesterSelection() }
             }
@@ -117,6 +114,7 @@ struct HomeworkApp: App {
                 Button("Timetable") { store.page = .timetable }.keyboardShortcut("2")
                 Button("Grades") { store.page = .grades }.keyboardShortcut("3")
                 Button("Planner") { store.page = .planner }.keyboardShortcut("4")
+                PageCommands(store: store, navigation: store.navigation)
                 Toggle("Floating Timetable", isOn: $store.floatingTimetable)
             }
         }
@@ -148,5 +146,29 @@ struct HomeworkApp: App {
         }
         assistant.reveal = { open(id: "homework-assistant"); NSApp.activate(ignoringOtherApps: true) }
         store.start()
+    }
+}
+
+/// Register shortcuts once. A retained, inactive page must not handle them.
+private struct PageCommands: View {
+    @ObservedObject var store: AssignmentStore
+    @ObservedObject var navigation: DeskNavigation
+
+    var body: some View {
+        switch navigation.current {
+        case .timetable:
+            Button("Refresh Timetable") { store.refreshTimetable() }
+                .keyboardShortcut("r").disabled(store.working == "timetable")
+        case .grades:
+            Button("Sync Semester Grades") { store.syncSemesterGrades() }
+                .keyboardShortcut("r").disabled(store.gradePhase != .idle)
+        case .assignments, .planner:
+            Button("Sync Now") { store.sync() }.keyboardShortcut("r").disabled(store.working != nil)
+        }
+        if navigation.current == .assignments {
+            Button("Export To-Do List") { store.exportChecklist() }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(!store.rows.contains(where: \.pending))
+        }
     }
 }

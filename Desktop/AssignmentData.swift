@@ -256,8 +256,29 @@ struct AssignmentSnapshot: Decodable {
     var timetable: Timetable? = nil
     var gradeBook: SemesterGradeBook? = nil
 
-    // Keep the four-second poll for sub-minute transitions without redrawing
-    // every window for each heartbeat.
+    // Compute this once per snapshot or clock change, not on every activation.
+    // Deadlines and lessons may fall between minute ticks.
+    func nextClockChange(after time: Date) -> Date {
+        var next = Beijing.calendar.dateInterval(of: .minute, for: time)?.end ?? time.addingTimeInterval(60)
+        func consider(_ date: Date) {
+            if date > time && date < next { next = date }
+        }
+        if let retry = Beijing.parse(retryAt), retry > time {
+            consider(retry)
+            consider(retry.timeIntervalSince(time) > 60 ? retry.addingTimeInterval(-59) : time.addingTimeInterval(4))
+        }
+        for lesson in timetable?.courses ?? [] {
+            consider(lesson.startAt)
+            consider(lesson.endAt)
+        }
+        for task in tasks where task.pending {
+            guard let due = Beijing.parse(task.due), due >= time else { continue }
+            consider(due == time ? due.addingTimeInterval(0.1) : due)
+            consider(due.addingTimeInterval(-DeadlinePriority.warningInterval))
+        }
+        return next
+    }
+
     func needsClockUpdate(from previous: Date, to current: Date) -> Bool {
         if current < previous || !Beijing.calendar.isDate(previous, equalTo: current, toGranularity: .minute) {
             return true

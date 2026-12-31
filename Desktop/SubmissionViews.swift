@@ -53,6 +53,31 @@ struct SubmittedWork: View {
     }
 }
 
+/// Keep the network debounce independent of the editor and its draft. A
+/// retained but hidden assignment must not refresh a receipt on selection.
+private struct ReviewOnSelection: View {
+    let store: AssignmentStore
+    @ObservedObject var navigation: DeskNavigation
+    let taskID: String
+    let bucket: String
+
+    var body: some View {
+        Color.clear.allowsHitTesting(false)
+            .task(id: navigation.current == .assignments ? taskID + "/" + bucket : "") {
+                guard store.page == .assignments, !bucket.isEmpty, store.automatic, !store.needsSetup,
+                      !store.needsLogin, stale else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, store.page == .assignments, store.selectedID == taskID,
+                      store.automatic, !store.needsLogin, !store.needsSetup, stale else { return }
+                store.reviewSubmission(taskID)
+            }
+    }
+
+    private var stale: Bool {
+        Date().timeIntervalSince1970 - (store.receipt(for: taskID)?.checkedAt ?? 0) > 60
+    }
+}
+
 struct SubmissionSection: View {
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
@@ -127,15 +152,8 @@ struct SubmissionSection: View {
             store.dropFiles(providers, for: task.id)
             return true
         }
-        .task(id: task.submissionBucket) {
-            // The list can still say "unsubmitted" just after a phone upload.
-            guard !task.submissionBucket.isEmpty, store.automatic, !store.needsSetup, !store.needsLogin,
-                  Date().timeIntervalSince1970 - (receipt?.checkedAt ?? 0) > 60 else { return }
-            // Avoid a network request for every row passed during keyboard navigation.
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled, store.selectedID == task.id,
-                  Date().timeIntervalSince1970 - (store.receipt(for: task.id)?.checkedAt ?? 0) > 60 else { return }
-            store.reviewSubmission(task.id)
+        .background {
+            ReviewOnSelection(store: store, navigation: store.navigation, taskID: task.id, bucket: task.submissionBucket)
         }
         .sheet(item: $confirmation) { pending in
             SubmissionReview(plan: pending, title: task.title) {

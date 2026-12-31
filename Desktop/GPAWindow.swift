@@ -21,13 +21,70 @@ struct GPAWindow: View {
         _saved = AppStorage(wrappedValue: Data(), key)
     }
 
+    // One account/term/preferences generation. UI-only actions do not need to
+    // merge imports, resolve aliases, parse preferences or regroup every grade.
+    private struct Source: Equatable {
+        let generation: UInt64
+        let saved: Data
+        let offline: Bool
+        let language: String
+    }
+    private final class Cache {
+        var source: Source?
+        var preferences: GradePreferences?
+        var records: [SchoolGrade]?
+        var names: [String: String]?
+        var published: [String: SchoolDynamicCourse]?
+        var subjects: [(id: String, subject: String)]?
+        var entries: [GoalCourse]?
+        var courseGrades: [String: CourseGrades] = [:]
+        var byCourse: [String: [SchoolGrade]]?
+        var models: [String: RemainingCourse] = [:]
+        var finals = true
+    }
+    @State private var cache = Cache()
+    private var source: Source {
+        Source(generation: store.gradeRevision, saved: saved, offline: offline, language: locale.identifier)
+    }
+    private var index: Cache {
+        let current = source
+        if cache.source != current {
+            cache.source = current
+            cache.preferences = nil
+            cache.records = nil
+            cache.names = nil
+            cache.published = nil
+            cache.subjects = nil
+            cache.entries = nil
+            cache.byCourse = nil
+            cache.courseGrades.removeAll(keepingCapacity: true)
+            cache.models.removeAll(keepingCapacity: true)
+        }
+        return cache
+    }
+
+    // Only the tab strip and the visible panel subscribe to route changes.
+    // Keep the toolbar, status, course index and sheets out of that update.
+    @Observable fileprivate final class Route {
+        var manual = false
+        var page = GradePage.overview
+        var detail = CourseTab.overview
+        var mode = GPAPlanner.Mode.items
+    }
+    @State private var route = Route()
     @State private var selectedCourse: String?
-    private enum GradePage { case overview, reverse, details }
-    @State private var page = GradePage.overview
-    private enum Tab: Hashable { case plan(GPAPlanner.Mode), manual, reverse, details }
-    private enum CourseTab { case overview, records, impact, estimates }
-    @State private var detailTab = CourseTab.overview
-    @State private var mode = GPAPlanner.Mode.items
+    fileprivate enum GradePage { case overview, reverse, details }
+    private enum Tab: Hashable {
+        case plan(GPAPlanner.Mode), manual, reverse, details
+        var plannerMode: GPAPlanner.Mode? {
+            switch self {
+            case .plan(let mode): mode
+            case .manual: .items
+            case .reverse, .details: nil
+            }
+        }
+    }
+    fileprivate enum CourseTab { case overview, records, impact, estimates }
     @State private var trial = GradeTrial()
     @State private var undo: GoalSettings?
     @State private var suggestedTarget: Double?
@@ -51,21 +108,34 @@ struct GPAWindow: View {
     private var schoolGrades: [SchoolGrade] { offline ? [] : book?.records ?? [] }
     private var dynamic: SchoolDynamicGrades? { offline ? nil : book?.dynamic }
     private var allRecords: [SchoolGrade] {
-        guard let imported = store.importedGrades.terms[term], !imported.isEmpty else { return schoolGrades }
-        return GradeCSV.merged(school: schoolGrades, imported: imported)
+        let index = index
+        if let records = index.records { return records }
+        let imported = store.importedGrades.terms[term] ?? []
+        let result = imported.isEmpty ? schoolGrades : GradeCSV.merged(school: schoolGrades, imported: imported)
+        index.records = result
+        return result
     }
     private var preferences: GradePreferences {
-        (try? JSONDecoder().decode(GradePreferences.self, from: saved)) ?? GradePreferences()
+        let index = index
+        if let value = index.preferences { return value }
+        let value = (try? JSONDecoder().decode(GradePreferences.self, from: saved)) ?? GradePreferences()
+        index.preferences = value
+        return value
     }
 
     private var localCourseNames: [String: String] {
+        let index = index
+        if let names = index.names { return names }
         var names = offline ? [:] : Dictionary(uniqueKeysWithValues: store.courses.map { ($0.id, $0.label) })
         for grade in (offline ? [] : book?.schoolScores ?? []) where names[grade.course] == nil { names[grade.course] = grade.subject }
         for grade in allRecords where names[grade.course] == nil { names[grade.course] = grade.subject }
+        index.names = names
         return names
     }
 
     private var schoolCourseByID: [String: SchoolDynamicCourse] {
+        let index = index
+        if let published = index.published { return published }
         let visibility = CourseVisibility()
         let current = (dynamic?.courses ?? []).filter { visibility.allows($0.name, $0.englishName) }
         let local = localCourseNames
@@ -75,20 +145,26 @@ struct GPAWindow: View {
             return exact.isEmpty ? local.filter { aliases.contains($0.value) }.map(\.key) : exact
         }
         let counts = Dictionary(grouping: matches.flatMap { $0 }, by: { $0 })
-        return Dictionary(uniqueKeysWithValues: zip(current, matches).map { course, candidates in
+        let result = Dictionary(uniqueKeysWithValues: zip(current, matches).map { course, candidates in
             if candidates.count == 1, let id = candidates.first, counts[id]?.count == 1 { return (id, course) }
             return ("school:" + course.id, course)
         })
+        index.published = result
+        return result
     }
 
     private var courses: [(id: String, subject: String)] {
+        let index = index
+        if let subjects = index.subjects { return subjects }
         var names = localCourseNames
         for (id, course) in schoolCourseByID where names[id] == nil {
             let name = locale.identifier.hasPrefix("en") && !course.englishName.isEmpty ? course.englishName : course.name
             names[id] = name.isEmpty ? course.className : name
         }
-        return names.map { (id: $0.key, subject: $0.value) }
+        let result = names.map { (id: $0.key, subject: $0.value) }
             .sorted { $0.subject.localizedStandardCompare($1.subject) == .orderedAscending }
+        index.subjects = result
+        return result
     }
 
     private var activeCourse: String? {
@@ -109,8 +185,8 @@ struct GPAWindow: View {
     private var guided: Bool { dynamic?.courses.isEmpty == false }
 
     private var tab: Tab {
-        switch page {
-        case .overview: return guided && goal.manualMode != true ? .plan(mode) : .manual
+        switch route.page {
+        case .overview: return guided && !route.manual ? .plan(route.mode) : .manual
         case .reverse: return .reverse
         case .details: return .details
         }
@@ -118,19 +194,21 @@ struct GPAWindow: View {
 
     private func select(_ next: Tab) {
         guard next != tab else { return }
+        let previous = route.manual
         switch next {
         case .plan(let value):
-            mode = value
-            goal.manualMode = false
-            page = .overview
+            route.mode = value
+            route.manual = false
+            route.page = .overview
         case .manual:
-            goal.manualMode = true
-            page = .overview
+            route.manual = true
+            route.page = .overview
         case .reverse:
             suggestedTarget = nil
-            page = .reverse
-        case .details: page = .details
+            route.page = .reverse
+        case .details: route.page = .details
         }
+        if previous != route.manual { persistGoal() }
     }
 
     private var sourceTitle: Text {
@@ -139,6 +217,16 @@ struct GPAWindow: View {
             return dynamic?.fromDump == true ? Text("Captured \(Beijing.dateTime(checked))") : Text("Updated \(Beijing.dateTime(checked))")
         }
         return Text("Semester grades and goals")
+    }
+
+    private struct RouteTabs: View {
+        let owner: GPAWindow
+        let tabs: [(Tab, String)]
+
+        var body: some View {
+            let selected = owner.tab
+            GradeTabs(options: tabs, selection: Binding(get: { selected }, set: owner.select), separatorBefore: .reverse)
+        }
     }
 
     private var navigation: some View {
@@ -151,7 +239,7 @@ struct GPAWindow: View {
         tabs += [(.manual, zh ? "总评试算" : "By grade"), (.reverse, zh ? "单科反推" : "Score needed"),
                  (.details, zh ? "课程成绩" : "Course details")]
         return HStack(spacing: 10) {
-            GradeTabs(options: tabs, selection: Binding(get: { tab }, set: select), separatorBefore: .reverse)
+            RouteTabs(owner: self, tabs: tabs)
             Spacer(minLength: 0)
             if let dynamic, let gpa = dynamic.gpa {
                 Text(dynamic.archived ? "Archived GPA" : "Dynamic GPA").gradeCaption()
@@ -172,9 +260,107 @@ struct GPAWindow: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
+    private struct PanelRevision: Equatable {
+        let source: Source
+        let goal: GoalSettings
+        let course: String?
+        let target: Double?
+    }
+
+    private struct PanelID: Hashable {
+        let tab: Tab
+        let detail: CourseTab?
+    }
+
+    private struct Panels: View {
+        let owner: GPAWindow
+
+        var body: some View {
+            let tab = owner.tab
+            let key = PanelID(tab: tab, detail: tab == .details ? owner.route.detail : nil)
+            let revision = PanelRevision(source: owner.source, goal: owner.goal,
+                                         course: tab.plannerMode == nil ? owner.activeCourse : nil,
+                                         target: tab == .reverse ? owner.suggestedTarget : nil)
+            RetainedPages(selection: key, revision: revision) { panel in
+                owner.panel(panel.tab, detail: panel.detail ?? .overview)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func persistGoal() {
+        guard loadedGoalKey == goalKey else { return }
+        var value = goal
+        value.manualMode = route.manual
+        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: goalKey) }
+    }
+
+    @ViewBuilder private func panel(_ pane: Tab, detail: CourseTab) -> some View {
+        if let mode = pane.plannerMode {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    let entries = goalCourses
+                    GPAPlanner(entries: entries, models: remainingCourses(entries),
+                               fullSnapshot: book?.fullTaskSnapshot == true, schoolScale: dynamic?.courses.isEmpty == false,
+                               exampleScale: dynamic?.courses.isEmpty != false && preferences.scale.isEmpty,
+                               goal: $goal, manualMode: pane == .manual, mode: Binding(get: { mode }, set: { route.mode = $0 }), trial: $trial, undo: $undo, editCredits: { creditsOpen = true }, editScale: { scaleOpen = true },
+                               editTasks: { scenarioOpen = true }) { id, threshold in
+                        selectedCourse = id
+                        suggestedTarget = threshold
+                        route.page = .reverse
+                    }.id(goalKey)
+                    transcriptGPA
+                }
+                .padding(.horizontal, 28).padding(.vertical, 18)
+                .frame(maxWidth: 1300).frame(maxWidth: .infinity)
+            }
+        } else if let course = activeCourse {
+            HStack(spacing: 0) {
+                sidebar.frame(width: 232)
+                Divider()
+                let data = grades(for: course)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if pane == .reverse {
+                            reverseCalculator(course, data)
+                        } else {
+                            courseSummary(course, data)
+                            GradeTabs(options: [
+                                (.overview, zh ? "成绩构成" : "Breakdown"),
+                                (.records, zh ? "成绩记录" : "Scores"),
+                                (.impact, zh ? "任务影响" : "Task impact"),
+                                (.estimates, zh ? "分类与绩点试算" : "Projections")
+                            ], selection: Binding(get: { detail }, set: { route.detail = $0 }), compact: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .overlay(alignment: .bottom) { Divider() }
+                            switch detail {
+                            case .overview:
+                                breakdown(course, data)
+                            case .records:
+                                scores(course, data: data)
+                            case .impact:
+                                taskImpact(course)
+                            case .estimates:
+                                if data.rule.weighted, !data.scenarioCategories.isEmpty {
+                                    categoryForecast(course, data)
+                                }
+                                estimatePanel(course)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 25).padding(.vertical, 22)
+                    .frame(maxWidth: 1020)
+                    .frame(maxWidth: .infinity)
+                }
+                .id(ruleKey(course))
+
+            }
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            DeskHeader(store: store, icon: "chart.bar.xaxis", title: Text("Grades"),
+            DeskHeader(store: store, page: .grades, icon: "chart.bar.xaxis", title: Text("Grades"),
                        subtitle: sourceTitle) {
                 Button {
                     store.syncSemesterGrades()
@@ -211,72 +397,9 @@ struct GPAWindow: View {
                     .foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading).padding(10)
                 Divider()
             }
-            if page == .overview && !courses.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        let entries = goalCourses
-                        GPAPlanner(entries: entries, models: remainingCourses(entries),
-                                   fullSnapshot: book?.fullTaskSnapshot == true, schoolScale: dynamic?.courses.isEmpty == false,
-                                   exampleScale: dynamic?.courses.isEmpty != false && preferences.scale.isEmpty,
-                                   goal: $goal, mode: $mode, trial: $trial, undo: $undo, editCredits: { creditsOpen = true }, editScale: { scaleOpen = true },
-                                   editTasks: { scenarioOpen = true }) { id, threshold in
-                            selectedCourse = id
-                            suggestedTarget = threshold
-                            page = .reverse
-                        }.id(goalKey)
-                        transcriptGPA
-                    }
-                    .padding(.horizontal, 28).padding(.vertical, 18)
-                    .frame(maxWidth: 1300).frame(maxWidth: .infinity)
-                }
-                .id(tab)
-            } else if let course = activeCourse {
-                HStack(spacing: 0) {
-                    sidebar.frame(width: 232)
-                    Divider()
-                    let data = grades(for: course)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            if page == .reverse {
-                                reverseCalculator(course, data)
-                            } else {
-                                courseSummary(course, data)
-                                GradeTabs(options: [
-                                    (.overview, zh ? "成绩构成" : "Breakdown"),
-                                    (.records, zh ? "成绩记录" : "Scores"),
-                                    (.impact, zh ? "任务影响" : "Task impact"),
-                                    (.estimates, zh ? "分类与绩点试算" : "Projections")
-                                ], selection: $detailTab, compact: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .overlay(alignment: .bottom) { Divider() }
-                                switch detailTab {
-                                case .overview:
-                                    breakdown(course, data)
-                                case .records:
-                                    scores(course, data: data)
-                                case .impact:
-                                    taskImpact(course)
-                                case .estimates:
-                                    if data.rule.weighted, !data.scenarioCategories.isEmpty {
-                                        categoryForecast(course, data)
-                                    }
-                                    estimatePanel(course)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 25).padding(.vertical, 22)
-                        .frame(maxWidth: 1020)
-                        .frame(maxWidth: .infinity)
-                    }
-                    .id(ruleKey(course) + String(describing: page))
-                    .sheet(isPresented: $ruleOpen) {
-                        CourseRuleEditor(initial: rule(for: course), groups: groupsForRules(course),
-                                         title: courses.first { $0.id == course }?.subject ?? course) { value in
-                            update { $0.rules[ruleKey(course)] = value }
-                        }
-                        .environment(\.locale, locale)
-                    }
-                }
+            if !courses.isEmpty {
+                Panels(owner: self)
+                .id(goalKey)
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "chart.bar.xaxis").font(.system(size: 36, weight: .light)).foregroundStyle(theme.primary)
@@ -299,14 +422,20 @@ struct GPAWindow: View {
         .onChange(of: goalKey, initial: true) { _, key in
             let saved = UserDefaults.standard.data(forKey: key)
             goal = saved.flatMap { try? JSONDecoder().decode(GoalSettings.self, from: $0) } ?? GoalSettings()
-            mode = .items
+            route.manual = goal.manualMode == true
+            route.mode = .items
             undo = nil
             trial = GradeTrial()
             loadedGoalKey = key
         }
-        .onChange(of: goal) { _, value in
-            if loadedGoalKey == goalKey, let data = try? JSONEncoder().encode(value) {
-                UserDefaults.standard.set(data, forKey: goalKey)
+        .onChange(of: goal) { _, _ in persistGoal() }
+        .sheet(isPresented: $ruleOpen) {
+            if let course = activeCourse {
+                CourseRuleEditor(initial: rule(for: course), groups: groupsForRules(course),
+                                 title: courses.first { $0.id == course }?.subject ?? course) { value in
+                    update { $0.rules[ruleKey(course)] = value }
+                }
+                .environment(\.locale, locale)
             }
         }
         .sheet(isPresented: $scaleOpen) {
@@ -337,7 +466,8 @@ struct GPAWindow: View {
                 }
                 if let projections {
                     goal.forecasts = projections
-                    goal.manualMode = true
+                    route.manual = true
+                    persistGoal()
                 }
             }
             .environment(\.locale, locale)
@@ -733,26 +863,38 @@ struct GPAWindow: View {
 
     private func remainingCourses(_ entries: [GoalCourse]) -> [RemainingCourse] {
         guard let dynamic, let book else { return [] }
+        let index = index
+        if index.finals != goal.options.includeFinals {
+            index.finals = goal.options.includeFinals
+            index.models.removeAll(keepingCapacity: true)
+        }
         let school = schoolCourseByID
         let aliases = Dictionary(grouping: dynamic.courses.flatMap { Array($0.aliases) }, by: { $0 })
         let counts = preferences.itemCounts ?? [:]
         return entries.map { entry in
+            let settings = goal.remaining?[entry.id] ?? .init()
+            let locked = goal.lockedCourses.contains(entry.id)
+            if let cached = index.models[entry.id], cached.settings == settings, cached.locked == locked { return cached }
             let course = school[entry.id]
             let names = (course?.aliases ?? []).filter { aliases[$0]?.count == 1 }.union([entry.id])
-            return RemainingCourse(course: entry, school: course,
+            let model = RemainingCourse(course: entry, school: course,
                 items: (book.ungraded ?? []).filter { names.contains($0.course) },
                 records: book.records.filter { names.contains($0.course) },
-                counts: counts[ruleKey(entry.id)] ?? [:], settings: goal.remaining?[entry.id] ?? .init(),
-                locked: goal.lockedCourses.contains(entry.id), archived: dynamic.archived, includeFinals: goal.options.includeFinals)
+                counts: counts[ruleKey(entry.id)] ?? [:], settings: settings,
+                locked: locked, archived: dynamic.archived, includeFinals: index.finals)
+            index.models[entry.id] = model
+            return model
         }
     }
 
     private var goalCourses: [GoalCourse] {
+        let index = index
+        if let entries = index.entries { return entries }
         let school = schoolCourseByID
         let pref = preferences
         let fallback = GPAScale(pref.scale.isEmpty ? GPAScale.example : pref.scale)
-        let grouped = Dictionary(grouping: allRecords, by: \.course)
-        return courses.compactMap { row in
+        let grouped = groupedRecords
+        let result: [GoalCourse] = courses.compactMap { row in
             let rule = pref.rules[ruleKey(row.id)] ?? GradingRule()
             let published = school[row.id]
             guard rule.excludedFromGPA != true, published?.includedInGpa != false,
@@ -766,6 +908,8 @@ struct GPAWindow: View {
                               credits: rule.planningCredits, scale: scale, bonus: bonus,
                               assumedCredit: rule.credits.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+        index.entries = result
+        return result
     }
 
     private func scores(_ course: String, data: CourseGrades) -> some View {
@@ -832,7 +976,15 @@ struct GPAWindow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func records(for course: String) -> [SchoolGrade] { allRecords.filter { $0.course == course } }
+    private var groupedRecords: [String: [SchoolGrade]] {
+        let cache = index
+        if let grouped = cache.byCourse { return grouped }
+        let grouped = Dictionary(grouping: allRecords, by: \.course)
+        cache.byCourse = grouped
+        return grouped
+    }
+
+    private func records(for course: String) -> [SchoolGrade] { groupedRecords[course] ?? [] }
     private func ruleKey(_ course: String) -> String { term + "\u{1f}" + course }
     private func rule(for course: String) -> GradingRule { preferences.rules[ruleKey(course)] ?? GradingRule() }
 
@@ -848,15 +1000,21 @@ struct GPAWindow: View {
     }
 
     private func grades(for course: String, applyCounts: Bool = true) -> CourseGrades {
+        let cache = index
+        if applyCounts, let result = cache.courseGrades[course] { return result }
         let pref = preferences
         let rule = rule(for: course)
         let useSchool = !rule.weighted && rule.pastPoints.isEmpty
         let published = useSchool ? schoolCourseByID[course] : nil
+        let result: CourseGrades
         if let published, let data = CourseGrades(school: published, rule: rule) {
-            return applyCounts ? data.withCounts(pref.itemCounts?[ruleKey(course)] ?? [:]) : data
+            result = applyCounts ? data.withCounts(pref.itemCounts?[ruleKey(course)] ?? [:]) : data
+        } else {
+            result = CourseGrades(records: records(for: course), rule: rule, groups: pref.groups,
+                                  excluded: pref.omitted, canProject: published == nil)
         }
-        return CourseGrades(records: records(for: course), rule: rule, groups: pref.groups, excluded: pref.omitted,
-                            canProject: published == nil)
+        if applyCounts { cache.courseGrades[course] = result }
+        return result
     }
 
     private func groupsForRules(_ course: String) -> [String] {

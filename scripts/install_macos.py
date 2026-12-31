@@ -113,7 +113,11 @@ def build_app(stage, runtime, architecture):
                  "OtterTransparentIconSource.png", "CreatureTransparentIconSource.png"):
         shutil.copyfile(SOURCE / "Desktop" / name, resources / name)
     for localization in (SOURCE / "Desktop").glob("*.lproj"):
-        shutil.copytree(localization, resources / localization.name)
+        destination = resources / localization.name
+        shutil.copytree(localization, destination)
+        # A language override can resolve the table for each SwiftUI label.
+        for table in destination.glob("*.strings"):
+            run("/usr/bin/plutil", "-convert", "binary1", table)
     backend = resources / "Backend"
     backend.mkdir()
     for name in BACKEND_FILES:

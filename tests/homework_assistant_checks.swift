@@ -69,6 +69,7 @@ import SwiftUI
             guard let app = Bundle(path: path) else { fatalError("Invalid app path for icon checks") }
             checkIconVariants(in: app)
             checkAppearanceTransitions()
+            checkRetainedPages()
         }
         print("Passed: Gemini payloads, DOCX text and invalid files, due-date filters, reminder eligibility and capacity, same-day and next-day timetable formatting.")
     }
@@ -668,6 +669,34 @@ import SwiftUI
         var body: some View { theme.background }
     }
 
+    @MainActor static func checkRetainedPages() {
+        typealias Pages = RetainedPages<DeskPage, Int, Text>
+        let container = Pages.Container(frame: NSRect(x: 0, y: 0, width: 980, height: 600))
+        var builds = 0
+        func visit(_ page: DeskPage, revision: Int = 1, theme: DeskTheme = .otter, locale: String = "zh-Hans") {
+            let stamp = Pages.Stamp(theme: theme, scheme: .light, locale: Locale(identifier: locale), revision: revision)
+            container.show(page, stamp: stamp) {
+                builds += 1
+                return AnyView(Text(verbatim: page.rawValue))
+            }
+            assert(container.subviews.filter { !$0.isHidden }.count == 1)
+            assert(container.visible?.frame == container.bounds)
+        }
+        visit(.grades)
+        let first = container.visible
+        visit(.planner)
+        assert(first?.isHidden == true)
+        container.setFrameSize(NSSize(width: 1120, height: 710))
+        visit(.grades)
+        assert(first === container.visible && builds == 2)
+        visit(.grades, revision: 2)
+        visit(.grades, revision: 2, theme: .ocean)
+        visit(.grades, revision: 2, theme: .ocean, locale: "en")
+        visit(.grades, revision: 2, theme: .ocean, locale: "en")
+        assert(builds == 5 && container.subviews.count == 2)
+        print("Passed: page reuse, current page sizing and data, theme and language invalidation.")
+    }
+
     // With an app bundle argument, also exercise the real window environment.
     // Changing NSApplication.appearance only affects this test process.
     @MainActor static func checkAppearanceTransitions() {
@@ -1174,22 +1203,32 @@ import SwiftUI
         let yesterday = sample("due-today", now.addingTimeInterval(3_600))
         let tick = now.addingTimeInterval(4)
         var clock = AssignmentSnapshot(tasks: [yesterday])
+        assert(clock.nextClockChange(after: now) == now.addingTimeInterval(60))
         assert(!clock.needsClockUpdate(from: now, to: tick))
         assert(clock.needsClockUpdate(from: tick, to: now.addingTimeInterval(60)))
         assert(clock.needsClockUpdate(from: tick, to: now))
-        clock.tasks = [sample("boundary", tick)]
+        clock.tasks = [sample("boundary", tick), sample("done", now.addingTimeInterval(1), false)]
+        assert(clock.nextClockChange(after: now) == tick)
+        assert(clock.nextClockChange(after: tick) > tick)
         assert(clock.needsClockUpdate(from: now, to: tick))
         assert(clock.needsClockUpdate(from: tick, to: tick.addingTimeInterval(4)))
         clock.tasks = [sample("soon", tick.addingTimeInterval(72 * 3600))]
+        assert(clock.nextClockChange(after: now) == tick)
         assert(clock.needsClockUpdate(from: now, to: tick))
         clock.tasks = []
+        clock.retryAt = "2026-11-19T12:01:03+08:00"
+        assert(clock.nextClockChange(after: now) == tick)
         clock.retryAt = "2026-11-19T12:00:14+08:00"
+        assert(clock.nextClockChange(after: now) == tick)
+        assert(clock.nextClockChange(after: now.addingTimeInterval(13)) == now.addingTimeInterval(14))
         assert(clock.needsClockUpdate(from: now, to: tick))
         clock.retryAt = nil
         clock.timetable = Timetable(checkedAt: now, startDay: "2026-11-19", endDay: "2026-11-20",
             courses: [SchoolLesson(id: "short", title: "Test", startAt: tick, endAt: tick.addingTimeInterval(8),
                                    room: nil, teacher: nil, temporary: false)])
         assert(clock.needsClockUpdate(from: now, to: tick))
+        assert(clock.nextClockChange(after: now) == tick)
+        assert(clock.nextClockChange(after: tick) == tick.addingTimeInterval(8))
         assert(!clock.needsClockUpdate(from: tick, to: tick.addingTimeInterval(4)))
         assert(clock.needsClockUpdate(from: tick, to: tick.addingTimeInterval(8)))
         assert(DateRange.three.contains("2026-11-17", relativeTo: now))

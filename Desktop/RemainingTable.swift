@@ -16,7 +16,6 @@ struct RemainingTable: View {
     let fullSnapshot: Bool
     @Binding var goal: GoalSettings
     let reverse: (String) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var expanded: String?
     @State private var showActions = false
     @State private var batch = false
@@ -87,10 +86,10 @@ struct RemainingTable: View {
                 Text(zh ? "只看各科底线" : "Course floors").tag(PlanOptions.Goal.courses)
             }.fixedSize()
             if goal.options.goal == .custom {
-                TextField("GPA", text: $goal.target).frame(width: 68)
+                GPAInput("GPA", text: $goal.target).frame(width: 68)
             } else if goal.options.goal == .gain {
                 Text("+")
-                TextField("0.10", text: $goal.options.gain).frame(width: 62)
+                GPAInput("0.10", text: $goal.options.gain).frame(width: 62)
             }
             Spacer()
             Picker(zh ? "可调整" : "Adjust", selection: $goal.options.scope) {
@@ -291,7 +290,7 @@ struct RemainingTable: View {
 
     private func courses(_ plan: ScorePlan?) -> some View {
         let suggested = plan?.actions.isEmpty == false
-        return VStack(spacing: 0) {
+        return LazyVStack(spacing: 0) {
             HStack(spacing: 14) {
                 Text(zh ? "课程 · 展开填分" : "Course · expand to edit").frame(maxWidth: .infinity, alignment: .leading)
                 Text(zh ? "计入项" : "Items").frame(width: 58)
@@ -309,9 +308,7 @@ struct RemainingTable: View {
                 let open = expanded == model.id
                 HStack(spacing: 14) {
                     Button {
-                        withAnimation(reduced ? nil : .easeOut(duration: 0.16)) {
-                            expanded = open ? nil : model.id
-                        }
+                        expanded = open ? nil : model.id
                     } label: {
                         HStack(spacing: 14) {
                             HStack(spacing: 10) {

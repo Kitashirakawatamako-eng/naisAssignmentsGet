@@ -120,7 +120,28 @@ struct PlannerHeatmap: View {
         }
     }
 
-    private func columns(pitch: CGFloat, edge: CGFloat) -> some View {
+    @ViewBuilder private func columns(pitch: CGFloat, edge: CGFloat) -> some View {
+        if NSApp.isFullKeyboardAccessEnabled || NSWorkspace.shared.isVoiceOverEnabled {
+            dayButtons(pitch: pitch, edge: edge)
+        } else {
+            // One drawing surface and one tracking region for a whole term.
+            // The labels are still real buttons and use the same week origins.
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                    ForEach(0..<timeline.weeks, id: \.self) { column in
+                        monthLabel(column: column).offset(x: CGFloat(column) * pitch)
+                    }
+                }.frame(height: 22)
+                SemesterGrid(timeline: timeline, pitch: pitch, edge: edge, today: today,
+                             colors: colors, selection: $selection, hovered: $hovered)
+                    .frame(height: pitch * 7)
+                    .accessibilityRepresentation { dayButtons(pitch: pitch, edge: edge, labels: false) }
+            }.frame(width: CGFloat(timeline.weeks) * pitch)
+        }
+    }
+
+    private func dayButtons(pitch: CGFloat, edge: CGFloat, labels: Bool = true) -> some View {
         LazyHStack(spacing: 0) {
             ForEach(0..<timeline.weeks, id: \.self) { column in
                 VStack(spacing: 0) {
@@ -134,8 +155,8 @@ struct PlannerHeatmap: View {
                         }.frame(width: pitch, height: pitch)
                     }
                 }
-                .padding(.top, 22)
-                .overlay(alignment: .topLeading) { monthLabel(column: column) }
+                .padding(.top, labels ? 22 : 0)
+                .overlay(alignment: .topLeading) { if labels { monthLabel(column: column) } }
             }
         }
     }
@@ -254,6 +275,98 @@ private struct DayHover: ViewModifier {
             if value { hovered = date }
         }
     }
+}
+
+private struct SemesterGrid: View {
+    let timeline: SemesterTimeline
+    let pitch, edge: CGFloat
+    let today: Date
+    let colors: HeatColors
+    @Binding var selection: SemesterSelection
+    @Binding var hovered: Date?
+
+    var body: some View {
+        let focus = selection.focus
+        let hover = hovered
+        let inset = (pitch - edge) / 2
+        let radius = max(1, edge * 0.23)
+        Canvas { context, _ in
+            for (index, cell) in timeline.cells.enumerated() {
+                let offset = timeline.leadingDays + index
+                let rect = CGRect(x: CGFloat(offset / 7) * pitch + inset,
+                                  y: CGFloat(offset % 7) * pitch + inset, width: edge, height: edge)
+                let shape = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+                context.fill(shape, with: .color(colors.fill(cell.level, urgent: cell.urgent > 0)))
+                if cell.date == today || cell.date == focus {
+                    let border = Path(roundedRect: rect.insetBy(dx: -1.5, dy: -1.5),
+                                      cornerRadius: radius + 1.5, style: .continuous)
+                    context.stroke(border, with: .color(colors.theme.surface), lineWidth: 2)
+                    let selected = cell.date == focus
+                    context.stroke(border, with: .color(selected ? .primary : colors.theme.primary),
+                                   lineWidth: selected ? 2 : 1.5)
+                }
+                if cell.date == hover {
+                    context.stroke(shape, with: .color(.primary.opacity(0.65)), lineWidth: 1.5)
+                }
+            }
+        }
+        .overlay {
+            GridPointer { point in
+                let date = point.flatMap(day)
+                if hovered != date { hovered = date }
+            } select: { point in
+                guard let date = day(at: point) else { return }
+                selection.focus = selection.focus == date ? nil : date
+                selection.lastTask = nil
+            }
+        }
+    }
+
+    private func day(at point: CGPoint) -> Date? {
+        guard point.x >= 0, point.y >= 0 else { return nil }
+        return timeline.cell(week: Int(point.x / pitch), weekday: Int(point.y / pitch))?.date
+    }
+}
+
+/// Route mouse events once for the whole grid, using the same top-left
+/// coordinate space as the canvas (also inside the horizontal scroll view).
+private struct GridPointer: NSViewRepresentable {
+    let hover: (CGPoint?) -> Void
+    let select: (CGPoint) -> Void
+
+    final class Surface: NSView {
+        override var isFlipped: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        var pointer: GridPointer?
+        private var region: NSTrackingArea?
+        private var down: CGPoint?
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let region { removeTrackingArea(region) }
+            let area = NSTrackingArea(rect: .zero, options: [.activeInActiveApp, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            region = area
+        }
+
+        override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+        override func mouseMoved(with event: NSEvent) { pointer?.hover(convert(event.locationInWindow, from: nil)) }
+        override func mouseExited(with event: NSEvent) { pointer?.hover(nil) }
+        override func mouseDown(with event: NSEvent) { down = convert(event.locationInWindow, from: nil) }
+        override func mouseUp(with event: NSEvent) {
+            defer { down = nil }
+            let p = convert(event.locationInWindow, from: nil)
+            if let down, bounds.contains(p), hypot(p.x - down.x, p.y - down.y) < 5 { pointer?.select(p) }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Surface, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func makeNSView(context: Context) -> Surface { Surface() }
+    func updateNSView(_ view: Surface, context: Context) { view.pointer = self }
 }
 
 private struct HeatmapPreview: View {

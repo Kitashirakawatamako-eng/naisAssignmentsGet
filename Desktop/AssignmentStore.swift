@@ -67,7 +67,8 @@ final class AssignmentStore: ObservableObject {
     @Published var automatic: Bool {
         didSet {
             defaults.set(automatic, forKey: "automatic")
-            if automatic { pulse() }
+            if automatic { nextPoll = .distantPast }
+            if timer != nil { pulse() }
         }
     }
     @Published var floatingTimetable: Bool {
@@ -119,8 +120,23 @@ final class AssignmentStore: ObservableObject {
     }
     @Published var settingsOpen = false
     @Published var schoolLoginOpen = false
-    @Published var page: DeskPage = .assignments {
-        didSet { if page != oldValue { refreshVisiblePage() } }
+    let navigation = DeskNavigation()
+    private var focusRefresh: Task<Void, Never>?
+    var page: DeskPage {
+        get { navigation.current }
+        set {
+            guard navigation.current != newValue else { return }
+            navigation.select(newValue)
+            focusRefresh?.cancel()
+            pendingFocus = nil
+            // Coalesce rapid navigation. Switching a view is not a deadline or widget change.
+            guard timer != nil, newValue == .grades || newValue == .timetable else { return }
+            focusRefresh = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled, let self else { return }
+                self.refreshVisiblePage()
+            }
+        }
     }
     @Published private(set) var loading = true
     @Published private(set) var working: String?
@@ -134,9 +150,13 @@ final class AssignmentStore: ObservableObject {
         }
     }
     var foregroundBusy: Bool { working != nil || (requesting && requestedAction != "poll") }
+    private(set) var gradeRevision: UInt64 = 0
     @Published private(set) var snapshot = AssignmentSnapshot() {
         didSet {
-            if snapshot.tasks != oldValue.tasks {
+            nextClockCheck = snapshot.nextClockChange(after: now)
+            let tasksChanged = snapshot.tasks != oldValue.tasks
+            if tasksChanged || snapshot.gradeBook != oldValue.gradeBook { gradeRevision &+= 1 }
+            if tasksChanged {
                 invalidateRows()
                 cachedCourses = nil
                 cachedSemester = nil
@@ -161,7 +181,9 @@ final class AssignmentStore: ObservableObject {
     @Published private(set) var timetableNeedsLogin = false
     @Published private(set) var gradeIssue: String?
     @Published private(set) var gradePhase: GradeSyncPhase = .idle
-    @Published private(set) var importedGrades: GradeImportStorage
+    @Published private(set) var importedGrades: GradeImportStorage {
+        didSet { gradeRevision &+= 1 }
+    }
     @Published private(set) var attachmentFolder = AttachmentLibrary.defaultFolder
     @Published private(set) var attachmentIssue: String?
 
@@ -174,6 +196,8 @@ final class AssignmentStore: ObservableObject {
     private var process: Process?
     private var input: FileHandle?
     private var timer: Timer?
+    private var nextPoll = Date.distantPast
+    private var nextClockCheck = Date.distantPast
     private var requestedAction: String?
     private var reconnectAt = Date.distantPast
     private var publishedWidgetData: Data?
@@ -350,24 +374,24 @@ final class AssignmentStore: ObservableObject {
     func start() {
         if timer == nil {
             Task { _ = await WidgetRegistration.shared.ensureRegistered() }
-            let ticker = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.pulse() }
-            }
-            RunLoop.main.add(ticker, forMode: .common)
-            timer = ticker
+            schedulePulse()
         }
         guard process == nil else { return }
         do {
             try connect()
+            nextPoll = .distantPast
             pulse()
         } catch {
             loading = false
             syncIssue = error.localizedDescription
             reconnectAt = Date().addingTimeInterval(30)
+            nextPoll = reconnectAt
+            schedulePulse()
         }
     }
 
     func stop() {
+        focusRefresh?.cancel()
         inbox.stop()
         timer?.invalidate()
         timer = nil
@@ -382,10 +406,18 @@ final class AssignmentStore: ObservableObject {
         input = nil
     }
 
+    func languageChanged() {
+        cachedCourses = nil
+        publishWidgets()
+        nextPoll = .distantPast
+        if timer != nil { pulse() }
+    }
+
     func refreshVisiblePage(woke: Bool = false) {
         guard timer != nil else { return }
         if woke {
             nextMirrorCheck = .distantPast
+            nextPoll = .distantPast
             WidgetCenter.shared.reloadAllTimelines()
         }
         switch page {
@@ -396,27 +428,59 @@ final class AssignmentStore: ObservableObject {
         pulse()
     }
 
+    // The service still decides which school requests are due. Wake earlier for
+    // a lesson, a deadline, a retry, or deferred foreground work.
+    private func schedulePulse() {
+        let current = Date()
+        var due = nextClockCheck
+        if !requesting && !settingsOpen && !schoolLoginOpen {
+            due = min(due, nextPoll)
+        }
+        let fire = max(current.addingTimeInterval(0.1), due)
+        if let timer, timer.isValid, abs(timer.fireDate.timeIntervalSince(fire)) < 0.05 { return }
+        timer?.invalidate()
+        let ticker = Timer(fire: fire, interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.timer != nil else { return }
+                self.pulse()
+            }
+        }
+        ticker.tolerance = 0.15
+        timer = ticker
+        RunLoop.main.add(ticker, forMode: .common)
+    }
+
     func pulse() {
         let current = Date()
-        if snapshot.needsClockUpdate(from: now, to: current) {
+        defer { if timer != nil { schedulePulse() } }
+        let clockChanged = current < now || current >= nextClockCheck
+        if clockChanged {
+            if current < now { nextPoll = current }
             now = current
+            nextClockCheck = snapshot.nextClockChange(after: current)
             keepSelection()
+            if !loading { assistant.update(snapshot.tasks) }
         }
-        if !loading { assistant.update(snapshot.tasks) }
-        publishWidgets()
-        if !requesting && !settingsOpen && !schoolLoginOpen {
-            if process == nil, automatic, current >= reconnectAt {
-                do { try connect() }
-                catch {
-                    syncIssue = error.localizedDescription
-                    reconnectAt = current.addingTimeInterval(30)
-                }
+        if clockChanged || current >= nextMirrorCheck { publishWidgets() }
+        guard !requesting, !settingsOpen, !schoolLoginOpen, current >= nextPoll || pendingFocus != nil else { return }
+        if process == nil, automatic, current >= reconnectAt {
+            do { try connect() }
+            catch {
+                syncIssue = error.localizedDescription
+                reconnectAt = current.addingTimeInterval(30)
             }
-            let canRefresh = automatic && !loading && !needsSetup
-            if send(["action": "poll", "automatic": canRefresh, "focus": pendingFocus ?? "",
-                     "language": defaults.string(forKey: "interfaceLanguage") ?? "zh-Hans"]), canRefresh {
-                pendingFocus = nil
-            }
+        }
+        let canRefresh = automatic && !loading && !needsSetup
+        // A local poll checks for changes on disk. Completed syncs get a short
+        // follow-up so pending grades and timetable work need not wait a minute.
+        nextPoll = current.addingTimeInterval(canRefresh ? (inSchedule ? 15 : 30) : 60)
+        if let retry = Beijing.parse(snapshot.retryAt), retry > current, canRefresh {
+            nextPoll = min(nextPoll, retry)
+        }
+        if process == nil, automatic { nextPoll = max(current.addingTimeInterval(1), reconnectAt) }
+        if send(["action": "poll", "automatic": canRefresh, "focus": pendingFocus ?? "",
+                 "language": defaults.string(forKey: "interfaceLanguage") ?? "zh-Hans"]) {
+            if canRefresh || !automatic || needsSetup { pendingFocus = nil }
         }
     }
 
@@ -1131,7 +1195,9 @@ final class AssignmentStore: ObservableObject {
         requestedAction = nil
         reconnectAt = Date().addingTimeInterval(15)
         stopBackend()
+        nextPoll = reconnectAt
         requesting = false
+        if timer != nil { schedulePulse() }
         loading = false
         working = nil
         refreshAfterRequest = false
@@ -1152,7 +1218,9 @@ final class AssignmentStore: ObservableObject {
             resolved.gradeBook?.records.removeAll { !visibility.allows($0.course, $0.subject) }
             resolved.tasks = resolvedTasks()
             let current = Date()
-            if resolved.tasks != snapshot.tasks || resolved.needsClockUpdate(from: now, to: current) {
+            let tasksChanged = resolved.tasks != snapshot.tasks
+            let initial = loading
+            if tasksChanged || resolved.needsClockUpdate(from: now, to: current) {
                 now = current
             }
             snapshot = resolved
@@ -1163,7 +1231,12 @@ final class AssignmentStore: ObservableObject {
             selectPendingAssignment()
             keepSelection()
             publishWidgets()
-            updateAttachmentLibrary()
+            if tasksChanged || initial {
+                updateAttachmentLibrary()
+                assistant.update(snapshot.tasks)
+            }
+            if initial && automatic { nextPoll = current }
+            if timer != nil { schedulePulse() }
         case "working":
             working = event.operation
             if working == "grades" {
@@ -1178,6 +1251,10 @@ final class AssignmentStore: ObservableObject {
             default: break
             }
         case "finished":
+            defer { if timer != nil { schedulePulse() } }
+            if automatic && (loading || pendingFocus != nil || ["grades", "timetable", "sync"].contains(event.operation ?? "")) {
+                nextPoll = min(nextPoll, Date().addingTimeInterval(pendingFocus != nil ? 0.1 : 4))
+            }
             requesting = false
             requestedAction = nil
             if working != nil { working = nil }

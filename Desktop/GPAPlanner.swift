@@ -67,6 +67,39 @@ struct GoalSettings: Codable, Equatable {
     }
 }
 
+/// Keep typing local. A multi-digit target only needs one semester calculation.
+/// Return or moving directly to another control commits without waiting.
+struct GPAInput: View {
+    let label: LocalizedStringKey
+    @Binding var value: String
+    @State private var draft: String?
+    @FocusState private var focused: Bool
+
+    init(_ label: LocalizedStringKey, text: Binding<String>) {
+        self.label = label
+        _value = text
+    }
+
+    var body: some View {
+        TextField(label, text: Binding(get: { draft ?? value }, set: { draft = $0 }))
+            .focused($focused)
+            .onSubmit(commit)
+            .onChange(of: focused) { _, active in if !active { commit() } }
+            .onChange(of: value) { _, _ in draft = nil }
+            .task(id: draft) {
+                guard draft != nil else { return }
+                try? await Task.sleep(for: .milliseconds(150))
+                if !Task.isCancelled { commit() }
+            }
+    }
+
+    private func commit() {
+        guard let draft else { return }
+        if value != draft { value = draft }
+        self.draft = nil
+    }
+}
+
 struct GPAPlanner: View {
     @Environment(\.deskTheme) private var theme
     let entries: [GoalCourse]
@@ -75,6 +108,7 @@ struct GPAPlanner: View {
     let schoolScale: Bool
     let exampleScale: Bool
     @Binding var goal: GoalSettings
+    let manualMode: Bool
     @Binding var mode: Mode
     @Binding var trial: GradeTrial
     @Binding var undo: GoalSettings?
@@ -103,7 +137,7 @@ struct GPAPlanner: View {
     enum Mode { case items, quick, target }
     private var zh: Bool { locale.identifier.hasPrefix("zh") }
 
-    private var guided: Bool { schoolScale && goal.manualMode != true }
+    private var guided: Bool { schoolScale && !manualMode }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -119,7 +153,7 @@ struct GPAPlanner: View {
                     })).toggleStyle(.switch).controlSize(.small)
                 } else {
                     Text("Target GPA").foregroundStyle(.secondary)
-                    TextField("Target GPA", text: $goal.target).labelsHidden().frame(width: 72)
+                    GPAInput("Target GPA", text: $goal.target).labelsHidden().frame(width: 72)
                         .monospacedDigit().textFieldStyle(.roundedBorder)
                 }
                 Text(zh ? "纳入 \(entries.count) 门课" : "\(entries.count) courses included").gradeCaption()
@@ -144,9 +178,9 @@ struct GPAPlanner: View {
             if goal.cumulative {
                 HStack {
                     Text("Previous cumulative GPA")
-                    TextField("Previous cumulative GPA", text: $goal.pastAverage).labelsHidden().frame(width: 84)
+                    GPAInput("Previous cumulative GPA", text: $goal.pastAverage).labelsHidden().frame(width: 84)
                     Text("Previous credits")
-                    TextField("Previous credits", text: $goal.pastCredits).labelsHidden().frame(width: 84)
+                    GPAInput("Previous credits", text: $goal.pastCredits).labelsHidden().frame(width: 84)
                 }.textFieldStyle(.roundedBorder)
             }
             if guided {
