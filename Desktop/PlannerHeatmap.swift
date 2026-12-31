@@ -55,6 +55,98 @@ struct HeatmapLegend: View {
     }
 }
 
+/// One row of the existing heatmap. No extra timeline, preview panel or
+/// pointer tracking over the full semester when the calendar is collapsed.
+struct PlannerWeekStrip: View {
+    let timeline: SemesterTimeline
+    let now: Date
+    @Binding var selection: SemesterSelection
+    let zh: Bool
+    @Environment(\.deskTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @State private var hovered: Date?
+
+    var body: some View {
+        let today = Beijing.calendar.startOfDay(for: now)
+        let week = timeline.previewWeek(around: selection.anchor ?? today)
+        GeometryReader { geometry in
+            let width = geometry.size.width / 7
+            HStack(spacing: 0) {
+                ForEach(0..<7) { column in
+                    Group {
+                        if let cell = timeline.cell(week: week, weekday: column) {
+                            day(cell, today: today, width: width)
+                        } else {
+                            // Keep partial weeks Monday-aligned without adding dates
+                            // outside the selected month or semester.
+                            Color.clear.accessibilityHidden(true)
+                        }
+                    }
+                    .frame(width: width)
+                }
+            }
+        }
+        .frame(height: 30)
+    }
+
+    private func day(_ cell: SemesterTimeline.Cell, today: Date, width: CGFloat) -> some View {
+        let month = Beijing.calendar.component(.month, from: cell.date)
+        let day = Beijing.calendar.component(.day, from: cell.date)
+        let current = cell.date == today
+        let selected = cell.date == selection.focus
+        let colors = HeatColors(theme: theme, dark: scheme == .dark)
+        let marker = RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .fill(colors.fill(cell.level, urgent: cell.urgent > 0))
+        let date = Text(verbatim: "\(month)/\(day)")
+            .monospacedDigit().fontWeight(current || selected ? .bold : .medium)
+            .foregroundStyle(current || selected ? theme.primary : .primary)
+        let summary = zh ? "\(cell.count) 项任务，\(cell.pending) 待办，\(cell.urgent) 临期或逾期"
+                         : "\(cell.count) tasks, \(cell.pending) to do, \(cell.urgent) urgent"
+        let action = selected ? (zh ? "清除日期筛选" : "Clear day filter") : (zh ? "只看当天" : "Show only this day")
+        return Button {
+            selection.toggleDay(cell.date)
+        } label: {
+            Group {
+                if width < 55 {
+                    VStack(spacing: 3) {
+                        date.font(.system(size: 11))
+                        marker.frame(width: 13, height: 5)
+                    }
+                } else {
+                    HStack(spacing: width >= 86 ? 6 : 4) {
+                        marker.frame(width: 10, height: 10)
+                        if width >= 86 {
+                            Text(Beijing.weekday(cell.date))
+                                .foregroundStyle(current || selected ? theme.primary : .secondary)
+                        }
+                        date
+                    }
+                }
+            }
+            .font(.callout).lineLimit(1).minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, minHeight: 30)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+                if selected || current || hovered == cell.date {
+                    shape.fill(theme.primary.opacity(selected ? 0.15 : current ? 0.09 : 0.055))
+                }
+                if selected { shape.strokeBorder(theme.primary, lineWidth: 1.5) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 1)
+        .onHover { inside in
+            if inside { hovered = cell.date } else if hovered == cell.date { hovered = nil }
+        }
+        .help("\(Beijing.dayLabel(cell.date)) · \(summary)\n\(action)")
+        .accessibilityLabel(Beijing.dayLabel(cell.date))
+        .accessibilityValue(summary)
+        .accessibilityHint(action)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 struct PlannerHeatmap: View {
     let timeline: SemesterTimeline
     let now: Date
@@ -238,8 +330,7 @@ struct PlannerHeatmap: View {
         let current = today == cell.date
         let shape = RoundedRectangle(cornerRadius: min(11, max(1, height * 0.23)), style: .continuous)
         return Button {
-            selection.focus = selected ? nil : cell.date
-            selection.lastTask = nil
+            selection.toggleDay(cell.date)
         } label: {
             shape.fill(colors.fill(cell.level, urgent: cell.urgent > 0))
                 .overlay { label().foregroundStyle(colors.ink(cell)) }
@@ -316,8 +407,7 @@ private struct SemesterGrid: View {
                 if hovered != date { hovered = date }
             } select: { point in
                 guard let date = day(at: point) else { return }
-                selection.focus = selection.focus == date ? nil : date
-                selection.lastTask = nil
+                selection.toggleDay(date)
             }
         }
     }
