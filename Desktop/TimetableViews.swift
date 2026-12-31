@@ -4,6 +4,7 @@ import SwiftUI
 struct DeskHeader<Actions: View>: View {
     @Environment(\.deskTheme) private var theme
     @ObservedObject var store: AssignmentStore
+    let page: DeskPage
     let icon: String
     let title: Text
     let subtitle: Text
@@ -18,23 +19,12 @@ struct DeskHeader<Actions: View>: View {
             }
             .lineLimit(1).layoutPriority(1)
             Spacer(minLength: 0)
-            // Four page names plus the page actions can be wider than a small English window.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .trailing, spacing: 6) {
-                        LanguageMenu()
-                        tabs
-                    }
-                    buttons
-                }.controlSize(.large)
-                VStack(alignment: .trailing, spacing: 6) {
-                    HStack(spacing: 8) {
-                        LanguageMenu(compact: true)
-                        buttons
-                    }
-                    tabs
-                }.controlSize(.regular)
+            HeaderControls {
+                LanguageMenu()
+                tabs
+                HStack(spacing: 12) { buttons }.fixedSize()
             }
+            .controlSize(.regular)
         }
         .padding(.horizontal, 22).padding(.vertical, 15)
         .background(theme.header)
@@ -47,10 +37,95 @@ struct DeskHeader<Actions: View>: View {
     }
 
     private var tabs: some View {
-        Picker("App Page", selection: $store.page) {
-            ForEach(DeskPage.allCases) { page in Text(LocalizedStringKey(page.rawValue)).tag(page) }
+        DeskPagePicker(store: store, page: page)
+            .fixedSize()
+    }
+}
+
+/// Reposition the same controls when space is tight. ViewThatFits was
+/// constructing two copies of every menu, picker and action in each window.
+private struct HeaderControls: Layout {
+    private struct Metrics {
+        let language, tabs, actions: CGSize
+        let wide: Bool
+        let size: CGSize
+
+        init(_ views: Subviews, width: CGFloat?) {
+            language = views[0].sizeThatFits(.unspecified)
+            tabs = views[1].sizeThatFits(.unspecified)
+            actions = views[2].sizeThatFits(.unspecified)
+            let wideWidth = max(tabs.width, language.width) + 12 + actions.width
+            wide = wideWidth <= (width ?? .infinity)
+            if wide {
+                size = CGSize(width: wideWidth, height: max(actions.height, language.height + 6 + tabs.height))
+            } else {
+                size = CGSize(width: max(tabs.width, language.width + 8 + actions.width),
+                              height: max(language.height, actions.height) + 6 + tabs.height)
+            }
         }
-        .labelsHidden().pickerStyle(.segmented).fixedSize()
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        Metrics(subviews, width: proposal.width).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = Metrics(subviews, width: bounds.width)
+        let right = bounds.maxX - layout.actions.width
+        let top = layout.wide ? layout.language.height : max(layout.language.height, layout.actions.height)
+        subviews[0].place(at: CGPoint(x: right - (layout.wide ? 12 : 8), y: bounds.minY + top / 2),
+                          anchor: .trailing, proposal: .unspecified)
+        subviews[1].place(at: CGPoint(x: layout.wide ? right - 12 : bounds.maxX, y: bounds.maxY),
+                          anchor: .bottomTrailing, proposal: .unspecified)
+        subviews[2].place(at: CGPoint(x: bounds.maxX, y: layout.wide ? bounds.midY : bounds.minY + top / 2),
+                          anchor: .trailing, proposal: .unspecified)
+    }
+}
+
+/// Each page has its own selection. Inactive headers need no updates.
+private struct DeskPagePicker: NSViewRepresentable {
+    let store: AssignmentStore
+    let page: DeskPage
+    @Environment(\.locale) private var locale
+    @Environment(\.controlSize) private var controlSize
+
+    final class Coordinator: NSObject {
+        weak var store: AssignmentStore?
+        var page: DeskPage = .assignments
+        @MainActor @objc func choose(_ control: NSSegmentedControl) {
+            let pages = DeskPage.allCases
+            guard pages.indices.contains(control.selectedSegment) else { return }
+            let next = pages[control.selectedSegment]
+            control.selectedSegment = pages.firstIndex(of: page) ?? 0
+            store?.page = next
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        let coordinator = Coordinator()
+        coordinator.store = store
+        coordinator.page = page
+        return coordinator
+    }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(labels: labels, trackingMode: .selectOne,
+                                         target: context.coordinator, action: #selector(Coordinator.choose(_:)))
+        control.selectedSegment = DeskPage.allCases.firstIndex(of: context.coordinator.page) ?? 0
+        return control
+    }
+
+    private var labels: [String] {
+        locale.identifier.hasPrefix("zh") ? ["作业", "课表", "成绩", "规划"] : DeskPage.allCases.map(\.rawValue)
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        let size: NSControl.ControlSize = controlSize == .large ? .large : .regular
+        if control.controlSize != size { control.controlSize = size }
+        for (index, label) in labels.enumerated() where control.label(forSegment: index) != label {
+            control.setLabel(label, forSegment: index)
+        }
+        control.setAccessibilityLabel(locale.identifier.hasPrefix("zh") ? "页面" : "App Page")
     }
 }
 
@@ -99,7 +174,7 @@ struct TimetableWindow: View {
     var body: some View {
         let days = range.days(relativeTo: store.now)
         VStack(spacing: 0) {
-            DeskHeader(store: store, icon: "calendar", title: Text("Timetable"),
+            DeskHeader(store: store, page: .timetable, icon: "calendar", title: Text("Timetable"),
                        subtitle: Text(Beijing.dayLabel(store.now))) {
                 Button { store.floatingTimetable.toggle() } label: {
                     Label(store.floatingTimetable ? "Hide Floating Timetable" : "Show Floating Timetable",
@@ -110,7 +185,6 @@ struct TimetableWindow: View {
                     Label(store.working == "timetable" ? "Refreshing…" : "Refresh Timetable", systemImage: "arrow.clockwise")
                 }
                 .disabled(store.working == "timetable")
-                .keyboardShortcut("r", modifiers: .command)
             }
 
             HStack(alignment: .top, spacing: 10) {

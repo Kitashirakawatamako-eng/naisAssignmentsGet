@@ -9,7 +9,7 @@ struct SchoolGrade: Codable, Identifiable, Equatable {
     var points: GradePoints? { GradePoints(earned: score, possible: total) }
 }
 
-struct PublishedCourseScore: Codable {
+struct PublishedCourseScore: Codable, Equatable {
     let course, subject, value: String
 }
 
@@ -19,7 +19,7 @@ struct RemainingItem: Codable, Equatable, Identifiable {
     var project: String? = nil
 }
 
-struct SemesterGradeBook: Decodable {
+struct SemesterGradeBook: Decodable, Equatable {
     let semesterId, startDay, endDay, checkedAt: String?
     let lastAttemptAt, syncIssue: String?
     let sourcePublishedCount: Int?
@@ -33,13 +33,13 @@ struct SemesterGradeBook: Decodable {
     var fullTaskSnapshot: Bool? = nil
 }
 
-struct CategoryObservation: Decodable {
+struct CategoryObservation: Decodable, Equatable {
     let courseId, day: String
     let category: [String]
     let score: Double
 }
 
-struct SchoolDynamicGrades: Decodable {
+struct SchoolDynamicGrades: Decodable, Equatable {
     let checkedAt: String
     let gpa: Double?
     let archived: Bool
@@ -47,7 +47,7 @@ struct SchoolDynamicGrades: Decodable {
     let fromDump: Bool?
 }
 
-struct SchoolDynamicCourse: Decodable, Identifiable {
+struct SchoolDynamicCourse: Decodable, Identifiable, Equatable {
     let id, name, englishName, className: String
     let percent, points: Double?
     let level: String?
@@ -60,14 +60,14 @@ struct SchoolDynamicCourse: Decodable, Identifiable {
     var scale: GPAScale? { GPAScale(ranges: ranges) }
 }
 
-struct SchoolGPARange: Decodable {
+struct SchoolGPARange: Decodable, Equatable {
     let minimum, maximum: Double
     let includesMinimum, includesMaximum: Bool
     let level: String
     let points: Double?
 }
 
-struct SchoolGradeCategory: Decodable {
+struct SchoolGradeCategory: Decodable, Equatable {
     let name, englishName: String
     let weight, score: Double?
     let level: String?

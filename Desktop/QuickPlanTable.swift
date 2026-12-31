@@ -13,7 +13,6 @@ struct QuickPlanTable: View {
     @State private var editingOrder = [String]()
     @State private var explaining = false
     @Environment(\.locale) private var locale
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let entries = models.map(\.course)
@@ -78,7 +77,7 @@ struct QuickPlanTable: View {
     private func targetControls(current: Double, limit: Double?) -> some View {
         HStack(spacing: 10) {
             Text("Target GPA").font(.headline)
-            TextField("Target GPA", text: Binding(get: { goal.target }, set: {
+            GPAInput("Target GPA", text: Binding(get: { goal.target }, set: {
                 goal.options.goal = .custom
                 goal.target = $0
             })).labelsHidden().frame(width: 80)
@@ -216,7 +215,7 @@ struct QuickPlanTable: View {
                 GridRow {
                     Button {
                         editingOrder = sorted.map(\.id)
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { expanded = opened ? nil : row.id }
+                        expanded = opened ? nil : row.id
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "chevron.right").font(.caption.weight(.semibold))

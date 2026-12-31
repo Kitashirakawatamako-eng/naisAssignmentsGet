@@ -146,6 +146,21 @@ struct RemainingCourse: Identifiable {
         let activeFinals = finals.filter { includeFinals && !settings.omitted.contains($0.id) }
         includesExam = !activeFinals.isEmpty
         // Normalize only after omitting unscored categories with no modeled items.
+        // Resolve a category at most once per distinct label, and only if a
+        // published category lacks a supplied count. Parsing every score inside
+        // every category makes a switch proportional to categories × records.
+        var observedCounts: [String: Int]?
+        func observedCount(for name: String) -> Int {
+            if let observedCounts { return observedCounts[name, default: 0] }
+            let byLabel = Dictionary(grouping: graded, by: \.category)
+            var result: [String: Int] = [:]
+            for (label, rows) in byLabel {
+                guard let category = Self.match(label, in: parts) else { continue }
+                result[category, default: 0] += rows.reduce(0) { $0 + ($1.points == nil ? 0 : 1) }
+            }
+            observedCounts = result
+            return result[name, default: 0]
+        }
         var denominator = 0.0
         var pending: [(RemainingItem, Double, Double, Bool)] = []
         for part in parts {
@@ -172,8 +187,7 @@ struct RemainingCourse: Identifiable {
             let included = tasks.filter { !settings.omitted.contains($0.id) }
             let entered = counts[part.name].flatMap(Int.init)
             let known = [settings.counts[part.name], part.estimatedCount, entered].compactMap { $0 }.first { (1...1_000_000).contains($0) }
-            let observed = graded.filter { $0.points != nil && Self.match($0.category, in: parts) == part.name }.count
-            let n = part.score == nil ? 0 : max(1, known ?? observed)
+            let n = part.score == nil ? 0 : max(1, known ?? observedCount(for: part.name))
             groups.append(Group(id: part.name, items: tasks, count: n,
                                 estimated: known == nil && n > 0, weight: weight, score: part.score))
             guard n + included.count > 0 else { continue }

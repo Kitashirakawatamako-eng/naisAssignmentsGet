@@ -70,11 +70,11 @@ struct SemesterPlannerWindow: View {
     }
 
     private var header: some View {
-        DeskHeader(store: store, icon: "calendar.day.timeline.left", title: Text(zh ? "学期规划" : "Semester planner"),
+        DeskHeader(store: store, page: .planner, icon: "calendar.day.timeline.left", title: Text(zh ? "学期规划" : "Semester planner"),
                    subtitle: Text(Beijing.dayLabel(store.now))) {
             Button { store.sync() } label: {
                 Label(store.working == "sync" ? LocalizedStringKey("Syncing…") : "Sync Now", systemImage: "arrow.clockwise")
-            }.disabled(store.working != nil).keyboardShortcut("r", modifiers: .command)
+            }.disabled(store.working != nil)
         }
     }
 

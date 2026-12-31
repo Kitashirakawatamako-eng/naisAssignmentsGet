@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The same navigation works for semester calculations and the selected course.
@@ -6,48 +7,130 @@ struct GradeTabs<Key: Hashable>: View {
     @Binding var selection: Key
     var compact = false
     var separatorBefore: Key?
-    @Namespace private var namespace
     @Environment(\.deskTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        HStack(spacing: compact ? 16 : 23) {
-            ForEach(options, id: \.0) { key, title in
-                if key == separatorBefore { Divider().frame(height: 16) }
-                Button {
-                    selection = key
-                } label: {
-                    Text(title)
-                        .font(.system(size: compact ? 13 : 14, weight: key == selection ? .semibold : .medium))
-                        .foregroundStyle(key == selection ? theme.primary : Color.primary.opacity(0.72))
-                        .frame(height: compact ? 38 : 46)
-                        .contentShape(Rectangle())
-                        .overlay(alignment: .bottom) {
-                            if key == selection {
-                                Capsule().fill(theme.primary).frame(height: 3)
-                                    .matchedGeometryEffect(id: "tab", in: namespace)
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(key == selection ? .isSelected : [])
-                .gradeHover()
+        let selected = selection
+        GradeTabStrip(titles: options.map(\.1), selected: options.firstIndex { $0.0 == selected },
+                      separator: options.firstIndex { $0.0 == separatorBefore }, compact: compact,
+                      accent: NSColor(theme.primary)) { index in
+            selection = options[index].0
+        }.fixedSize()
+    }
+}
+
+/// The labels have fixed metrics. Changing selection only repaints the two
+/// affected buttons and never invalidates the whole grade window's layout.
+private struct GradeTabStrip: NSViewRepresentable {
+    let titles: [String]
+    let selected, separator: Int?
+    let compact: Bool
+    let accent: NSColor
+    let choose: (Int) -> Void
+
+    final class TabButton: NSButton {
+        var active = false
+        var accent = NSColor.controlAccentColor
+        private var hovered = false
+        private var region: NSTrackingArea?
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let region { removeTrackingArea(region) }
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            region = area
+        }
+
+        override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+        override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+
+        override func draw(_ dirtyRect: NSRect) {
+            if hovered || isHighlighted {
+                accent.withAlphaComponent(isHighlighted ? 0.14 : 0.065).setFill()
+                NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+            }
+            let color = active ? accent : NSColor.labelColor.withAlphaComponent(0.72)
+            let label = NSAttributedString(string: title, attributes: [.font: font ?? NSFont.systemFont(ofSize: 14), .foregroundColor: color])
+            label.draw(at: NSPoint(x: (bounds.width - label.size().width) / 2,
+                                   y: (bounds.height - label.size().height) / 2))
+            if active {
+                accent.setFill()
+                NSBezierPath(roundedRect: NSRect(x: 0, y: isFlipped ? bounds.height - 3 : 0, width: bounds.width, height: 3),
+                             xRadius: 1.5, yRadius: 1.5).fill()
             }
         }
-        .fixedSize()
-        .animation(reduced ? nil : .easeOut(duration: 0.18), value: selection)
     }
+
+    final class Strip: NSView {
+        var buttons: [TabButton] = []
+        var choose: ((Int) -> Void)?
+        var separator: Int?
+        var compact = false
+        var size = NSSize.zero
+        override var intrinsicContentSize: NSSize { size }
+        @objc func pressed(_ sender: TabButton) { choose?(sender.tag) }
+
+        func arrange(_ titles: [String], compact: Bool, separator: Int?) {
+            guard buttons.map(\.title) != titles || self.compact != compact || self.separator != separator else { return }
+            self.compact = compact
+            self.separator = separator
+            subviews.forEach { $0.removeFromSuperview() }
+            buttons.removeAll()
+            let font = NSFont.systemFont(ofSize: compact ? 13 : 14, weight: .medium)
+            let height: CGFloat = compact ? 38 : 46
+            let gap: CGFloat = compact ? 16 : 23
+            var x: CGFloat = 0
+            for (index, title) in titles.enumerated() {
+                if index > 0 { x += gap }
+                if index == separator {
+                    let line = NSBox(frame: NSRect(x: x, y: (height - 16) / 2, width: 1, height: 16))
+                    line.boxType = .separator
+                    addSubview(line)
+                    x += gap + 1
+                }
+                let button = TabButton(title: title, target: self, action: #selector(pressed(_:)))
+                button.tag = index
+                button.font = font
+                button.isBordered = false
+                button.setAccessibilityLabel(title)
+                let width = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+                button.frame = NSRect(x: x, y: 0, width: width, height: height)
+                addSubview(button)
+                buttons.append(button)
+                x += width
+            }
+            size = NSSize(width: x, height: height)
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    func makeNSView(context: Context) -> Strip { Strip() }
+
+    func updateNSView(_ view: Strip, context: Context) {
+        view.choose = choose
+        view.arrange(titles, compact: compact, separator: separator)
+        for button in view.buttons {
+            let active = button.tag == selected
+            guard active != button.active || button.accent != accent else { continue }
+            button.active = active
+            button.setAccessibilitySelected(active)
+            button.accent = accent
+            button.needsDisplay = true
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Strip, context: Context) -> CGSize? { nsView.size }
 }
 
 private struct GradeHover: ViewModifier {
     @Environment(\.deskTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var over = false
     func body(content: Content) -> some View {
         content.background {
             RoundedRectangle(cornerRadius: 5)
                 .fill(theme.primary.opacity(over ? 0.065 : 0))
-                .animation(reduced ? nil : .easeOut(duration: 0.12), value: over)
         }.onHover { over = $0 }
     }
 }
@@ -90,13 +173,10 @@ private struct GradeSheet: ViewModifier {
 struct GradeNumber: View {
     let text: String
     var size: CGFloat = 24
-    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         Text(verbatim: text)
             .font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit()
             .lineLimit(1).minimumScaleFactor(0.75)
-            .contentTransition(reduced ? .identity : .numericText())
-            .animation(reduced ? nil : .easeOut(duration: 0.17), value: text)
     }
 }
 
@@ -105,7 +185,6 @@ struct GradeBar: View {
     let fraction: Double
     var previous: Double?
     @Environment(\.deskTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         GeometryReader { geo in
@@ -122,7 +201,6 @@ struct GradeBar: View {
                         .offset(x: max(0, width - 1.5) * max(0, min(previous, 1)))
                 }
             }
-            .animation(reduced ? nil : .easeOut(duration: 0.18), value: progress)
         }
         .frame(height: 6)
         .accessibilityHidden(true)
@@ -136,7 +214,6 @@ private struct GradeScaleLine: View {
     let current: Double?
     let limit: Double?
     @Environment(\.deskTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let values = [forecast, target, current, limit].compactMap { $0 }
@@ -156,7 +233,6 @@ private struct GradeScaleLine: View {
                         .overlay(Circle().stroke(theme.surface, lineWidth: 2)).offset(x: x - 6)
                 }
                 .padding(.horizontal, 6)
-                .animation(reduced ? nil : .easeOut(duration: 0.19), value: x)
             }.frame(height: 18)
             Text(planGPA(bounds.upperBound))
         }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)

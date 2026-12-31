@@ -75,14 +75,13 @@ struct AssignmentWindow: View {
     }
 
     private var header: some View {
-        DeskHeader(store: store, icon: "checklist", title: Text("Assignment Overview"),
+        DeskHeader(store: store, page: .assignments, icon: "checklist", title: Text("Assignment Overview"),
                    subtitle: Text(Beijing.dayLabel(store.now))) {
             Button("AI Assistant") { store.assistant.present(store.selectedID) }
             Button { store.sync() } label: {
                 Label(store.working == "sync" ? LocalizedStringKey("Syncing…") : "Sync Now", systemImage: "arrow.clockwise")
             }
             .disabled(store.working != nil)
-            .keyboardShortcut("r", modifiers: .command)
         }
     }
 
@@ -129,13 +128,15 @@ struct AssignmentWindow: View {
             .accessibilityLabel("Filter")
             .background(AssignmentFilterAnchor(presenter: filterPresenter))
             .onChange(of: theme) { _, _ in filterPresenter.close() }
+            .onReceive(store.navigation.$current) { page in
+                if page != .assignments { filterPresenter.close() }
+            }
             .onDisappear { filterPresenter.close() }
             Button { store.exportChecklist() } label: {
                 Label("Export To-Do List", systemImage: "square.and.arrow.down")
             }
             .disabled(pending == 0)
             .help(pending == 0 ? "No to-do items in the current filter" : "Export \(pending) to-do items as Markdown")
-            .keyboardShortcut("e", modifiers: [.command, .shift])
         }
         .controlSize(.regular)
         .padding(.horizontal, 22)
