@@ -184,7 +184,7 @@ struct SemesterPlannerWindow: View {
                 Spacer()
             } else {
                 PlannerWeekStrip(timeline: timeline, now: store.now, selection: $selection, zh: zh)
-                Divider().frame(height: 16)
+                HeatmapLegend(zh: zh, compact: true)
             }
             coursePicker.frame(width: narrow ? 108 : 142)
             Picker(zh ? "任务筛选" : "Task filter", selection: Binding(get: { selection.filter }, set: {
@@ -370,7 +370,8 @@ private struct AgendaRow: View {
     private var urgentColor: Color { .plannerWarning(scheme) }
 
     var body: some View {
-        let urgent = entry.urgent(at: now)
+        let marker = entry.marker(at: now)
+        let urgent = marker.urgent
         let tint = urgent ? urgentColor : theme.primary
         return Button(action: open) {
             HStack(spacing: 14) {
@@ -388,13 +389,18 @@ private struct AgendaRow: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .trailing, spacing: 4) {
                     if urgent, let due = entry.due {
-                        Label(countdown(due), systemImage: due < now ? "exclamationmark.circle.fill" : "clock.fill")
+                        Text(countdown(due))
                             .foregroundStyle(urgentColor).font(.callout.bold())
                     } else if let grade = task.grade {
                         Text(grade).font(.callout.bold())
                     }
-                    Text(task.localCompletion == true ? "Marked complete" : LocalizedStringKey(task.statusLabel))
-                        .font(.callout).foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        Image(systemName: marker.symbol).foregroundStyle(marker.color)
+                            .accessibilityHidden(true)
+                        Text(marker == .completed ? "Marked complete" : LocalizedStringKey(task.statusLabel))
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.callout).help(marker.title(zh: zh))
                 }.lineLimit(1).frame(maxWidth: 162, alignment: .trailing)
                 Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(.secondary)
             }

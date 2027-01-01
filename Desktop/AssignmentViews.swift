@@ -300,24 +300,30 @@ struct PinMenu: View {
     }
 }
 
-private extension DeadlinePriority {
+extension AssignmentMarker {
     var color: Color {
         switch self {
         case .overdue: .red
         case .today: .orange
         case .soon: .blue
-        case .later: .secondary
+        case .pending: .indigo
+        case .submitted: .teal
+        case .completed: .green
+        case .graded: .purple
+        case .other: .gray
         }
     }
-    var label: LocalizedStringKey {
-        LocalizedStringKey(rawValue)
-    }
+
     var symbol: String {
         switch self {
         case .overdue: "exclamationmark.circle.fill"
         case .today: "clock.fill"
         case .soon: "clock"
-        case .later: "calendar"
+        case .pending: "calendar"
+        case .submitted: "paperplane.fill"
+        case .completed: "checkmark.circle.fill"
+        case .graded: "checkmark.seal.fill"
+        case .other: "doc.text"
         }
     }
 }
@@ -410,14 +416,13 @@ private struct TaskListRow: View, Equatable {
 
     var body: some View {
         let urgency = task.deadlinePriority(at: now)
-        let finished = task.localCompletion == true
-        let submitted = task.submissionBucket == "submitted" && task.kind != "record" && task.status != "已归档"
-        let marker: Color = task.isGraded ? .purple : finished ? .green : urgency?.color ?? (submitted ? .teal : .secondary)
-        let badge: LocalizedStringKey = finished ? "Marked complete" : urgency?.label ?? LocalizedStringKey(task.statusLabel)
-        let icon = task.isGraded ? "checkmark.seal.fill" : finished ? "checkmark.circle.fill" : urgency?.symbol ?? (submitted ? "paperplane.fill" : "doc.text")
+        let status = AssignmentMarker(task, priority: urgency)
+        let finished = status == .completed
+        let marker = status.color
+        let badge: LocalizedStringKey = finished ? "Marked complete" : LocalizedStringKey(urgency?.rawValue ?? task.statusLabel)
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Label(badge, systemImage: icon)
+                Label(badge, systemImage: status.symbol)
                     .labelStyle(.titleAndIcon)
                     .font(.system(size: 12, weight: .bold))
                     .padding(.horizontal, 7).padding(.vertical, 3)
@@ -440,7 +445,7 @@ private struct TaskListRow: View, Equatable {
                 if task.localCompletion == false {
                     Label("Marked incomplete", systemImage: "circle.dashed")
                 }
-                if !task.isGraded, let due = Beijing.parse(task.due), task.kind != "record" {
+                if !task.isGraded, let due = task.deadlineDate, task.kind != "record" {
                     Label(Beijing.dueLabel(due, relativeTo: now), systemImage: "calendar")
                 }
                 Spacer(minLength: 0)

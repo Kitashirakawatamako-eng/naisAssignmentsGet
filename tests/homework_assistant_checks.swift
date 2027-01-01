@@ -1086,10 +1086,10 @@ import SwiftUI
         let now = Beijing.parse("2026-12-29T00:00:00+08:00")!
         func sample(_ id: String, _ seconds: TimeInterval? = nil, course: String = "math",
                     assigned: String? = nil, pending: Bool = true, kind: String = "assignment",
-                    grade: String? = nil) -> Assignment {
+                    grade: String? = nil, status: String? = nil) -> Assignment {
             let due = seconds.map { ISO8601DateFormatter().string(from: now.addingTimeInterval($0)) }
             return Assignment(id: id, course: course, subject: course, title: id, brief: id, kind: kind,
-                              status: pending ? "未提交" : "已提交", submissionBucket: pending ? "unsubmitted" : "submitted",
+                              status: status ?? (pending ? "未提交" : "已提交"), submissionBucket: pending ? "unsubmitted" : "submitted",
                               originalTitle: id, original: "", taskType: "", submission: nil, grade: grade,
                               assignedDay: assigned, due: due, actions: [], attachments: [],
                               pending: pending, translated: false, detailPending: false)
@@ -1129,6 +1129,31 @@ import SwiftUI
         assert(allDates == term.cells.map(\.date) && Set(allDates).count == term.cells.count)
         let today = term.cell(week: 17, weekday: 1)!
         assert(today.date == now && today.level == 4 && today.count == 5 && today.pending == 2 && today.urgent == 1)
+        // Includes a zero grade, a local completion and an undated pending item with an assigned day.
+        assert(today.bands.map(\.marker) == [.today, .pending, .submitted, .completed, .graded])
+        assert(term.cell(week: 0, weekday: 1)!.bands.isEmpty)
+        assert(term.cell(week: 0, weekday: 2)!.bands.map(\.marker) == [.other])
+        assert(term.cell(week: 17, weekday: 0)!.bands.map(\.marker) == [.overdue])
+        assert(term.cell(week: 17, weekday: 4)!.bands.map(\.marker) == [.soon, .pending])
+        let advanced = timeline(now.addingTimeInterval(1))
+        assert(advanced.cell(week: 17, weekday: 1)!.bands.first?.marker == .overdue)
+        assert(advanced.cell(week: 17, weekday: 4)!.bands == [.init(marker: .soon, count: 2)])
+        assert(term.cells.allSatisfy { cell in
+            cell.bands.reduce(0) { $0 + $1.count } == cell.count &&
+            cell.bands.filter(\.marker.urgent).reduce(0) { $0 + $1.count } == cell.urgent
+        })
+        let archived = sample("archive", -1, pending: false, status: "已归档")
+        let graded = sample("marked", -1, pending: false, status: "已批改")
+        assert(TimelineTask(archived).marker(at: now) == .other)
+        assert(TimelineTask(graded).marker(at: now) == .graded)
+        for task in tasks + [archived, graded, tasks[0].resolvingCompletion(true), tasks[4].resolvingCompletion(false)] {
+            let sidebar = AssignmentMarker(task, priority: task.deadlinePriority(at: now))
+            assert(TimelineTask(task).marker(at: now) == sidebar)
+        }
+        assert(Set(AssignmentMarker.allCases.map(\.color)).count == AssignmentMarker.allCases.count)
+        let busyDay = [sample("late", -2)] + (0..<9).map { sample("g\($0)", -2, grade: "92") }
+        let mixed = SemesterTimeline(index: SemesterIndex(busyDay), startDay: nil, endDay: nil, selection: view, now: now)
+        assert(mixed.cells.first?.bands == [.init(marker: .overdue, count: 1), .init(marker: .graded, count: 9)])
         // Collapsing displays one grid column without narrowing the term's agenda.
         assert(term.previewWeek(around: now.addingTimeInterval(86399)) == 17)
         assert(term.previewWeek(around: .distantPast) == 0 && term.previewWeek(around: .distantFuture) == 17)
@@ -1149,10 +1174,13 @@ import SwiftUI
         view.lastTask = nil
         view.filter = .urgent
         let urgent = timeline()
+        assert(urgent.cell(week: 17, weekday: 1)!.bands.map(\.marker) == [.today])
+        assert(urgent.cell(week: 17, weekday: 4)!.bands.map(\.marker) == [.soon])
         assert(urgent.days.flatMap(\.entries).map(\.id) == ["overdue", "today", "limit"])
         assert(urgent.initialDay(now: now, selection: view) == "2026-12-28")
         view.course = "science"
         assert(timeline().total == 1 && timeline().days.first?.id == "2027-01-01")
+        assert(timeline().cells.flatMap(\.bands).map(\.marker) == [.soon])
         view.course = nil
         view.filter = .undated
         assert(timeline().shown == 1)
@@ -1160,6 +1188,7 @@ import SwiftUI
         let december = timeline()
         assert(view.filter == .all && december.shown == 6 && december.cells.count == 31)
         assert(december.cell(week: 4, weekday: 1)?.entries.map(\.id) == today.entries.map(\.id))
+        assert(december.cell(week: 4, weekday: 1)?.bands == today.bands)
         assert(december.previous && december.next)
         view.step(1, from: december.start)
         let january = timeline()
@@ -1173,11 +1202,13 @@ import SwiftUI
         assert(week.cells.count == 7 && week.total == 8 && week.urgent == 3)
         assert(week.previewWeek(around: now) == 0 && week.previewWeek(around: week.end) == 0)
         assert(week.cell(week: 0, weekday: 1)?.level == today.level)
+        assert(week.cell(week: 0, weekday: 1)?.bands == today.bands)
         view.focus = week.cells[1].date
         view.filter = .pending
         let tuesday = timeline()
         assert(tuesday.days.count == 1 && tuesday.days.first?.entries.map(\.id) == ["today", "fallback"])
         assert(tuesday.total == 5 && tuesday.shown == 2 && tuesday.selected?.urgent == 1)
+        assert(tuesday.selected?.bands.map(\.marker) == [.today, .pending])
         assert(tuesday.cells.reduce(0) { $0 + $1.count } == 5)
         view = SemesterSelection(scale: .month, anchor: Beijing.parseDay("2028-01-31"))
         view.step(1, from: timeline().start)

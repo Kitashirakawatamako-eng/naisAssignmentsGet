@@ -10,16 +10,16 @@ struct TimelineTask: Identifiable {
 
     init(_ task: Assignment) {
         self.task = task
-        let deadline = task.due.flatMap { $0.hasPrefix("0001-") ? nil : Beijing.parse($0) }
+        let deadline = task.deadlineDate
         let assigned = task.assignedDay.flatMap { $0.hasPrefix("0001-") ? nil : Beijing.parseDay($0) }
         // Attendance and score records have no actionable deadline.
         due = task.kind == "record" ? nil : deadline
         day = (due ?? assigned ?? deadline).map(Beijing.calendar.startOfDay)
     }
 
-    func urgent(at now: Date) -> Bool {
-        guard pending, let due else { return false }
-        return due.timeIntervalSince(now) <= DeadlinePriority.warningInterval
+    func marker(at now: Date) -> AssignmentMarker {
+        let priority = pending ? due.map { DeadlinePriority(deadline: $0, now: now) } : nil
+        return AssignmentMarker(task, priority: priority)
     }
 }
 
@@ -83,13 +83,32 @@ struct SemesterTimeline {
     /// A real Beijing calendar day. Empty days are visible, padding before
     /// the first Monday-aligned column and after the last day is not selectable.
     struct Cell: Identifiable {
+        struct Band: Equatable {
+            let marker: AssignmentMarker
+            var count: Int
+        }
+
         let date: Date
-        var entries: [TimelineTask] = []
-        var pending = 0
-        var urgent = 0
+        private(set) var entries: [TimelineTask] = []
+        private(set) var bands: [Band] = []
+        private(set) var pending = 0
+        private(set) var urgent = 0
         var id: Date { date }
         var count: Int { entries.count }
         var level: Int { min(4, count) }
+
+        // Count only visible entries, once per rebuild rather than on pointer movement.
+        mutating func add(_ entry: TimelineTask, marker: AssignmentMarker) {
+            entries.append(entry)
+            if entry.pending { pending += 1 }
+            if marker.urgent { urgent += 1 }
+            if let i = bands.firstIndex(where: { $0.marker == marker }) {
+                bands[i].count += 1
+            } else {
+                let i = bands.firstIndex { $0.marker.rawValue > marker.rawValue } ?? bands.endIndex
+                bands.insert(Band(marker: marker, count: 1), at: i)
+            }
+        }
     }
 
     let start, end: Date
@@ -146,24 +165,24 @@ struct SemesterTimeline {
         var grid = (0...span).map { Cell(date: add($0, to: first)) }
         let focus = selection.focus.flatMap { $0 >= first && $0 <= last ? $0 : nil }
         var undatedEntries: [TimelineTask] = []
-        var count = 0, open = 0, red = 0, unknown = 0
+        var count = 0, open = 0, urgentCount = 0, unknown = 0
         var position = 0
         for entry in index.entries {
             if let course = selection.course, entry.task.course != course { continue }
             if let date = entry.day {
                 guard date >= first && date <= last else { continue }
             } else if selection.scale != .semester { continue }
-            let urgent = entry.urgent(at: now)
+            let marker = entry.marker(at: now)
             // Only narrow the agenda and counters. The heatmap keeps showing
             // the full period when a day is selected.
             if focus == nil || entry.day == focus {
                 count += 1
                 if entry.pending { open += 1 }
-                if urgent { red += 1 }
+                if marker.urgent { urgentCount += 1 }
                 if entry.day == nil { unknown += 1 }
             }
             switch selection.filter {
-            case .pending where !entry.pending, .urgent where !urgent, .undated where entry.day != nil: continue
+            case .pending where !entry.pending, .urgent where !marker.urgent, .undated where entry.day != nil: continue
             default: break
             }
             guard let day = entry.day else {
@@ -171,9 +190,7 @@ struct SemesterTimeline {
                 continue
             }
             while position + 1 < grid.count && grid[position].date < day { position += 1 }
-            grid[position].entries.append(entry)
-            if entry.pending { grid[position].pending += 1 }
-            if urgent { grid[position].urgent += 1 }
+            grid[position].add(entry, marker: marker)
         }
         cells = grid
         selected = focus.flatMap { date in grid.first { $0.date == date } }
@@ -185,7 +202,7 @@ struct SemesterTimeline {
         days = agenda
         total = count
         pending = open
-        urgent = red
+        urgent = urgentCount
         undated = unknown
     }
 

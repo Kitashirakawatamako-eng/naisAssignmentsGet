@@ -1,57 +1,135 @@
 import SwiftUI
 
-// Keep the same four task levels on every scale. A day with three tasks
-// retains its shade when the user switches month, subject or status.
-private struct HeatColors {
-    let theme: DeskTheme
-    let dark: Bool
+extension AssignmentMarker {
+    func title(zh: Bool) -> String {
+        switch self {
+        case .overdue: zh ? "已逾期" : "Overdue"
+        case .today: zh ? "今天截止" : "Due today"
+        case .soon: zh ? "72 小时内" : "Within 72h"
+        case .pending: zh ? "其他待办" : "Other to-do"
+        case .submitted: zh ? "已提交" : "Submitted"
+        case .completed: zh ? "已完成" : "Marked done"
+        case .graded: zh ? "已评分" : "Graded"
+        case .other: zh ? "其他" : "Other"
+        }
+    }
+}
 
-    func fill(_ level: Int, urgent: Bool = false) -> Color {
-        guard level > 0 else { return Color.primary.opacity(dark ? 0.10 : 0.063) }
-        if urgent {
-            let red = dark ? Color(red: 1, green: 0.41, blue: 0.37) : Color(red: 0.86, green: 0.17, blue: 0.21)
-            return red.opacity([0, 0.42, 0.57, 0.79, 1][level])
-        }
-        let base: Color
-        switch theme {
-        case .otter: base = Color(red: 0.01, green: 0.51, blue: 0.53)
-        case .paleo: base = Color(red: 0.31, green: 0.48, blue: 0.29)
-        case .ocean: base = Color(red: 0.01, green: 0.58, blue: 0.40)
-        case .classic: base = dark ? Color(red: 0.49, green: 0.88, blue: 0.74) : theme.primary
-        }
-        return base.opacity([0, 0.24, 0.45, 0.72, 1][level])
+private let heatIntensity: [Double] = [0, 0.48, 0.66, 0.83, 1]
+
+private extension SemesterTimeline.Cell {
+    func summary(zh: Bool) -> String {
+        let total = zh ? "\(count) 项任务" : count == 1 ? "1 task" : "\(count) tasks"
+        return ([total] + bands.map { "\($0.marker.title(zh: zh)) \($0.count)" }).joined(separator: " · ")
     }
 
-    func ink(_ cell: SemesterTimeline.Cell) -> Color {
-        if cell.level == 0 { return .secondary }
-        if dark { return cell.level > 2 ? .black : .white }
-        if cell.level == 4 || (theme == .classic && cell.level == 3 && cell.urgent == 0) { return .white }
-        return .black
+    // Each status gets an equal band, so one overdue task is still visible
+    // among many graded tasks. Intensity always represents the day's total.
+    func paint(in context: GraphicsContext, shape: Path, bounds: CGRect, dark: Bool) {
+        guard let first = bands.first else {
+            context.fill(shape, with: .color(.primary.opacity(dark ? 0.10 : 0.063)))
+            return
+        }
+        let opacity = heatIntensity[level]
+        if bands.count == 1 {
+            context.fill(shape, with: .color(first.marker.color.opacity(opacity)))
+            return
+        }
+        let width = bounds.width / CGFloat(bands.count)
+        var clipped = context
+        clipped.clip(to: shape)
+        for (i, band) in bands.enumerated() {
+            let rect = CGRect(x: bounds.minX + CGFloat(i) * width, y: bounds.minY,
+                              width: width, height: bounds.height)
+            clipped.fill(Path(rect), with: .color(band.marker.color.opacity(opacity)),
+                         style: FillStyle(antialiased: false))
+        }
+    }
+}
+
+private struct HeatSwatch: View {
+    let cell: SemesterTimeline.Cell
+    let radius: CGFloat
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Canvas { context, size in
+            let bounds = CGRect(origin: .zero, size: size)
+            cell.paint(in: context, shape: Path(roundedRect: bounds, cornerRadius: radius, style: .continuous),
+                       bounds: bounds, dark: scheme == .dark)
+        }
+        .allowsHitTesting(false)
     }
 }
 
 struct HeatmapLegend: View {
     let zh: Bool
+    var compact = false
+    @State private var showing = false
     @Environment(\.deskTheme) private var theme
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let colors = HeatColors(theme: theme, dark: scheme == .dark)
-        HStack(spacing: 12) {
-            HStack(spacing: 4) {
-                Text(zh ? "少" : "Less")
-                ForEach(0..<5) { level in
-                    RoundedRectangle(cornerRadius: 3).fill(colors.fill(level)).frame(width: 12, height: 12)
+        Button { showing.toggle() } label: {
+            HStack(spacing: 6) {
+                if !compact {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            ForEach(AssignmentMarker.allCases, id: \.self) { marker in
+                                HStack(spacing: 4) {
+                                    dot(marker)
+                                    Text(marker.title(zh: zh))
+                                }
+                            }
+                        }.fixedSize()
+                        HStack(spacing: 4) {
+                            ForEach(AssignmentMarker.allCases, id: \.self) { dot($0) }
+                            Text(zh ? "颜色图例" : "Legend").padding(.leading, 3)
+                        }.fixedSize()
+                        Text(zh ? "图例" : "Key").fixedSize()
+                    }
                 }
-                Text(zh ? "多" : "More")
+                Image(systemName: "info.circle").font(.callout).foregroundStyle(theme.primary)
             }
-            .help(zh ? "每天 0、1、2、3、4 项及以上" : "0, 1, 2, 3 or 4+ tasks per day")
-            HStack(spacing: 5) {
-                RoundedRectangle(cornerRadius: 3).fill(colors.fill(3, urgent: true)).frame(width: 12, height: 12)
-                Text(zh ? "72 小时内或已逾期" : "Due in 72h or overdue")
-            }
+            .font(.callout).foregroundStyle(.secondary)
+            .frame(minHeight: 24).contentShape(Rectangle())
         }
-        .font(.callout).foregroundStyle(.secondary).fixedSize()
+        .buttonStyle(.plain)
+        .accessibilityLabel(zh ? "热力图颜色说明" : "Heatmap color key")
+        .help(zh ? "查看各颜色和深浅的含义" : "Show status colors and intensity")
+        .popover(isPresented: $showing) {
+            VStack(alignment: .leading, spacing: 13) {
+                Text(zh ? "任务状态" : "Task status").font(.headline)
+                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading),
+                                    GridItem(.flexible(), alignment: .leading)], spacing: 10) {
+                    ForEach(AssignmentMarker.allCases, id: \.self) { marker in
+                        Label {
+                            Text(marker.title(zh: zh))
+                        } icon: {
+                            Image(systemName: marker.symbol).foregroundStyle(marker.color).frame(width: 16)
+                        }
+                    }
+                }
+                Divider()
+                HStack(spacing: 7) {
+                    Text(zh ? "任务量" : "Tasks per day")
+                    ForEach(1...4, id: \.self) { n in
+                        VStack(spacing: 2) {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(AssignmentMarker.graded.color.opacity(heatIntensity[n]))
+                                .frame(width: 26, height: 15)
+                            Text(n < 4 ? String(n) : "4+").font(.caption).monospacedDigit()
+                        }
+                    }
+                }
+                Text(zh ? "每种状态等宽显示，颜色越深，当天任务越多。悬停查看各状态的数量。"
+                        : "Each status gets an equal band. Darker colors mean more tasks that day. Hover for counts.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.frame(width: zh ? 241 : 275).padding(16)
+        }
+    }
+
+    private func dot(_ marker: AssignmentMarker) -> some View {
+        RoundedRectangle(cornerRadius: 3).fill(marker.color).frame(width: 10, height: 10)
     }
 }
 
@@ -63,7 +141,6 @@ struct PlannerWeekStrip: View {
     @Binding var selection: SemesterSelection
     let zh: Bool
     @Environment(\.deskTheme) private var theme
-    @Environment(\.colorScheme) private var scheme
     @State private var hovered: Date?
 
     var body: some View {
@@ -94,14 +171,11 @@ struct PlannerWeekStrip: View {
         let day = Beijing.calendar.component(.day, from: cell.date)
         let current = cell.date == today
         let selected = cell.date == selection.focus
-        let colors = HeatColors(theme: theme, dark: scheme == .dark)
-        let marker = RoundedRectangle(cornerRadius: 3, style: .continuous)
-            .fill(colors.fill(cell.level, urgent: cell.urgent > 0))
+        let marker = HeatSwatch(cell: cell, radius: 3)
         let date = Text(verbatim: "\(month)/\(day)")
             .monospacedDigit().fontWeight(current || selected ? .bold : .medium)
             .foregroundStyle(current || selected ? theme.primary : .primary)
-        let summary = zh ? "\(cell.count) 项任务，\(cell.pending) 待办，\(cell.urgent) 临期或逾期"
-                         : "\(cell.count) tasks, \(cell.pending) to do, \(cell.urgent) urgent"
+        let summary = cell.summary(zh: zh)
         let action = selected ? (zh ? "清除日期筛选" : "Clear day filter") : (zh ? "只看当天" : "Show only this day")
         return Button {
             selection.toggleDay(cell.date)
@@ -155,8 +229,6 @@ struct PlannerHeatmap: View {
     let zh: Bool
     @State private var hovered: Date?
     @Environment(\.deskTheme) private var theme
-    @Environment(\.colorScheme) private var scheme
-    private var colors: HeatColors { HeatColors(theme: theme, dark: scheme == .dark) }
     private var weekdays: [String] {
         zh ? ["周一","周二","周三","周四","周五","周六","周日"] : ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
     }
@@ -226,7 +298,7 @@ struct PlannerHeatmap: View {
                     }
                 }.frame(height: 22)
                 SemesterGrid(timeline: timeline, pitch: pitch, edge: edge, today: today,
-                             colors: colors, selection: $selection, hovered: $hovered)
+                             selection: $selection, hovered: $hovered)
                     .frame(height: pitch * 7)
                     .accessibilityRepresentation { dayButtons(pitch: pitch, edge: edge, labels: false) }
             }.frame(width: CGFloat(timeline.weeks) * pitch)
@@ -328,25 +400,39 @@ struct PlannerHeatmap: View {
                                    @ViewBuilder label: () -> Label) -> some View {
         let selected = selection.focus == cell.date
         let current = today == cell.date
-        let shape = RoundedRectangle(cornerRadius: min(11, max(1, height * 0.23)), style: .continuous)
+        let radius = min(11, max(1, height * 0.23))
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let stripHeight = min(6, max(3, height * 0.1))
         return Button {
             selection.toggleDay(cell.date)
         } label: {
-            shape.fill(colors.fill(cell.level, urgent: cell.urgent > 0))
-                .overlay { label().foregroundStyle(colors.ink(cell)) }
-                .overlay {
-                    if current || selected {
-                        shape.inset(by: -1.5).stroke(theme.surface, lineWidth: 2)
-                        shape.inset(by: -1.5).stroke(selected ? Color.primary : theme.primary, lineWidth: selected ? 2 : 1.5)
-                    }
+            Group {
+                if selection.scale != .semester, let first = cell.bands.first {
+                    // Keep date and count text on a single quiet background.
+                    shape.fill(first.marker.color.opacity(0.09 + 0.052 * Double(cell.level)))
+                        .overlay(alignment: .bottom) {
+                            HeatSwatch(cell: cell, radius: 0).frame(height: stripHeight)
+                        }
+                        .clipShape(shape)
+                        .overlay { label().foregroundStyle(.primary).padding(.bottom, stripHeight) }
+                } else {
+                    HeatSwatch(cell: cell, radius: radius)
+                        .overlay { label().foregroundStyle(.secondary) }
                 }
-                .frame(width: max(1, width), height: max(1, height))
-                .contentShape(Rectangle())
+            }
+            .overlay {
+                if current || selected {
+                    shape.inset(by: -1.5).stroke(theme.surface, lineWidth: 2)
+                    shape.inset(by: -1.5).stroke(selected ? Color.primary : theme.primary, lineWidth: selected ? 2 : 1.5)
+                }
+            }
+            .frame(width: max(1, width), height: max(1, height))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .modifier(DayHover(hovered: $hovered, date: cell.date, shape: shape))
         .accessibilityLabel(Beijing.dayLabel(cell.date))
-        .accessibilityValue(zh ? "\(cell.count) 项，\(cell.urgent) 项临期或逾期" : "\(cell.count) tasks, \(cell.urgent) urgent")
+        .accessibilityValue(cell.summary(zh: zh))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -372,7 +458,8 @@ private struct SemesterGrid: View {
     let timeline: SemesterTimeline
     let pitch, edge: CGFloat
     let today: Date
-    let colors: HeatColors
+    @Environment(\.deskTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
     @Binding var selection: SemesterSelection
     @Binding var hovered: Date?
 
@@ -387,13 +474,13 @@ private struct SemesterGrid: View {
                 let rect = CGRect(x: CGFloat(offset / 7) * pitch + inset,
                                   y: CGFloat(offset % 7) * pitch + inset, width: edge, height: edge)
                 let shape = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
-                context.fill(shape, with: .color(colors.fill(cell.level, urgent: cell.urgent > 0)))
+                cell.paint(in: context, shape: shape, bounds: rect, dark: scheme == .dark)
                 if cell.date == today || cell.date == focus {
                     let border = Path(roundedRect: rect.insetBy(dx: -1.5, dy: -1.5),
                                       cornerRadius: radius + 1.5, style: .continuous)
-                    context.stroke(border, with: .color(colors.theme.surface), lineWidth: 2)
+                    context.stroke(border, with: .color(theme.surface), lineWidth: 2)
                     let selected = cell.date == focus
-                    context.stroke(border, with: .color(selected ? .primary : colors.theme.primary),
+                    context.stroke(border, with: .color(selected ? .primary : theme.primary),
                                    lineWidth: selected ? 2 : 1.5)
                 }
                 if cell.date == hover {
@@ -468,8 +555,6 @@ private struct HeatmapPreview: View {
     let anchor: Date
     let height: CGFloat
     @Environment(\.deskTheme) private var theme
-    @Environment(\.colorScheme) private var scheme
-
     private var preview: SemesterTimeline.Cell? {
         if let hovered, let match = timeline.cells.first(where: { $0.date == hovered }) { return match }
         return timeline.selected ?? timeline.cells.first { $0.date >= anchor && $0.count > 0 }
@@ -490,33 +575,37 @@ private struct HeatmapPreview: View {
                             .background(theme.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
                     }
                 }
-                HStack(spacing: 7) {
+                HStack(spacing: 8) {
                     Text(zh ? "\(cell.count) 项任务" : cell.count == 1 ? "1 task" : "\(cell.count) tasks")
-                    Text("·")
-                    Text(zh ? "\(cell.pending) 待办" : "\(cell.pending) to do")
-                    if cell.urgent > 0 {
-                        Text("·")
-                        Text(zh ? "\(cell.urgent) 临期或逾期" : "\(cell.urgent) urgent")
-                            .foregroundStyle(Color.plannerWarning(scheme))
+                    if !cell.bands.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            breakdown(cell, labels: true)
+                            breakdown(cell, labels: false)
+                        }
                     }
                 }
                 .font(.callout).foregroundStyle(.secondary).padding(.top, 6)
-                .lineLimit(1).minimumScaleFactor(0.85)
+                .lineLimit(1).fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(cell.summary(zh: zh)).help(cell.summary(zh: zh))
                 if tasks.isEmpty {
                     Text(zh ? "这一天没有符合条件的任务" : "No matching tasks on this day")
                         .foregroundStyle(.secondary).font(.callout).padding(.top, 19)
                 } else {
                     VStack(alignment: .leading, spacing: height > 182 ? 13 : 9) {
                         ForEach(tasks.prefix(rows)) { item in
-                            let urgent = item.urgent(at: now)
-                            HStack(spacing: 10) {
+                            let marker = item.marker(at: now)
+                            HStack(spacing: 7) {
+                                Image(systemName: marker.symbol)
+                                    .font(.callout).foregroundStyle(marker.color)
+                                    .frame(width: 15).accessibilityLabel(marker.title(zh: zh))
                                 Text(item.due.map(Beijing.clock) ?? "—")
                                     .monospacedDigit().font(.callout.weight(.medium))
-                                    .foregroundStyle(urgent ? Color.plannerWarning(scheme) : theme.primary)
+                                    .foregroundStyle(.secondary)
                                     .frame(width: 40, alignment: .leading)
                                 Text(verbatim: item.task.title.isEmpty ? item.task.brief : item.task.title)
                                     .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                            }
+                            }.help(marker.title(zh: zh))
                         }
                     }.id(cell.date).padding(.top, 15)
                     if tasks.count > rows {
@@ -528,5 +617,17 @@ private struct HeatmapPreview: View {
             .padding(.top, max(4, (height - 168) / 2))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+    }
+
+    private func breakdown(_ cell: SemesterTimeline.Cell, labels: Bool) -> some View {
+        HStack(spacing: labels ? 8 : 5) {
+            ForEach(cell.bands, id: \.marker) { band in
+                HStack(spacing: labels ? 4 : 3) {
+                    Circle().fill(band.marker.color).frame(width: 8, height: 8)
+                    if labels { Text(band.marker.title(zh: zh)) }
+                    Text(verbatim: String(band.count)).monospacedDigit().foregroundStyle(.primary)
+                }
+            }
+        }.font(labels ? .callout : .caption).fixedSize()
     }
 }
