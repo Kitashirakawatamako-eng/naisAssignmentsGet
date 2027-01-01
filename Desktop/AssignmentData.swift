@@ -162,6 +162,38 @@ struct AssignmentFilters: Codable, Equatable {
 enum DeadlinePriority: String, CaseIterable {
     case overdue = "Overdue", today = "Due Today", soon = "Within 72 hours", later = "Later"
     static let warningInterval: TimeInterval = 72 * 3600
+
+    init(deadline: Date, now: Date) {
+        if deadline < now { self = .overdue }
+        else if deadline.timeIntervalSince(now) > Self.warningInterval { self = .later }
+        else { self = Beijing.calendar.isDate(deadline, inSameDayAs: now) ? .today : .soon }
+    }
+}
+
+/// The sidebar and planner share one classification. The order also fixes
+/// the order of bands on a mixed day, with actionable work on the left.
+enum AssignmentMarker: Int, CaseIterable {
+    case overdue, today, soon, pending, submitted, completed, graded, other
+
+    var urgent: Bool { self == .overdue || self == .today || self == .soon }
+
+    init(_ task: Assignment, priority: DeadlinePriority?) {
+        if task.isGraded { self = .graded }
+        else if task.localCompletion == true { self = .completed }
+        else if task.kind == "record" { self = .other }
+        else if task.pending {
+            switch priority {
+            case .overdue: self = .overdue
+            case .today: self = .today
+            case .soon: self = .soon
+            case .later, nil: self = .pending
+            }
+        } else if task.submissionBucket == "submitted" && task.status != "已归档" {
+            self = .submitted
+        } else {
+            self = .other
+        }
+    }
 }
 
 struct Assignment: Decodable, Identifiable, Equatable {
@@ -201,11 +233,14 @@ struct Assignment: Decodable, Identifiable, Equatable {
          attachments.map(\.name).joined(separator: " ")].joined(separator: "\n")
     }
 
+    var deadlineDate: Date? {
+        guard let due, !due.hasPrefix("0001-") else { return nil }
+        return Beijing.parse(due)
+    }
+
     func deadlinePriority(at now: Date) -> DeadlinePriority? {
-        guard !isGraded, pending, kind != "record", let deadline = Beijing.parse(due) else { return nil }
-        if deadline < now { return .overdue }
-        if Beijing.calendar.isDate(deadline, inSameDayAs: now) { return .today }
-        return deadline.timeIntervalSince(now) <= DeadlinePriority.warningInterval ? .soon : .later
+        guard !isGraded, pending, kind != "record", let deadlineDate else { return nil }
+        return DeadlinePriority(deadline: deadlineDate, now: now)
     }
 
     func overdue(at now: Date) -> Bool {
